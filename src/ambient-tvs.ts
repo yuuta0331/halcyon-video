@@ -4,6 +4,7 @@
 // dispose(). Swap this class out (via FixtureContext) for a different TV layout.
 import * as THREE from 'three';
 import type Hls from 'hls.js';
+import { newPlaySession, stopActiveEncoding } from './jellyfin';
 
 let HlsMod: typeof import('hls.js').default | null = null;
 async function loadHls() {
@@ -97,6 +98,8 @@ export class AmbientTvs implements StoreFixture {
 
   private hls: Hls | null = null;
   private video: HTMLVideoElement | null = null;
+  // Names this stream's transcode, so dispose() can end it on the server.
+  private playSessionId: string | null = null;
   private videoTex: THREE.VideoTexture | null = null;
   // Last video time we uploaded, so we skip redundant GPU re-uploads of an
   // unchanged frame when the compositor runs above the video's frame rate.
@@ -187,8 +190,11 @@ export class AmbientTvs implements StoreFixture {
   // built, just with dead screens.
   private makeVideoTexture(movie: Movie, durationMin: number, seekSec: number): THREE.VideoTexture | null {
     const base = this.ctx.jellyfinUrl.replace(/\/$/, '');
+    const session = newPlaySession();
+    this.playSessionId = session.PlaySessionId;
     const qs = new URLSearchParams({
       api_key: this.ctx.jellyfinToken,
+      ...session,
       MediaSourceId: movie.id,
       VideoCodec: 'h264', AudioCodec: 'aac',
       // The CRT screen mesh covers a few hundred pixels on-screen — decoding
@@ -242,8 +248,22 @@ export class AmbientTvs implements StoreFixture {
     };
 
     loadHls().then((HlsClass) => {
+      // The store was rebuilt while hls.js was still loading: starting now would
+      // leave a player, and a transcode, that nothing ever stops.
+      if (this.disposed) return;
       if (HlsClass && HlsClass.isSupported()) {
-        const hls = new HlsClass({ startLevel: -1 });
+        const hls = new HlsClass({
+          startLevel: -1,
+          // Begin where seekAndPlay is heading. From 0, the server starts one
+          // transcode for the opening segments, then kills it for a second one
+          // at the real position.
+          startPosition: seekSec,
+          // Defaults keep everything already played for as long as the store is
+          // open; nobody rewinds these sets.
+          backBufferLength: 10,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 30,
+        });
         hls.loadSource(hlsSrc);
         hls.attachMedia(video);
         hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
@@ -925,6 +945,11 @@ export class AmbientTvs implements StoreFixture {
       this.video.src = '';
       this.video.remove();
       this.video = null;
+    }
+    if (this.playSessionId) {
+      // Without this the encoder runs on until the server notices the silence.
+      void stopActiveEncoding(this.playSessionId);
+      this.playSessionId = null;
     }
     if (this.videoTex) {
       this.videoTex.dispose();

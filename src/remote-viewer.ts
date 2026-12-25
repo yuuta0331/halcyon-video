@@ -9,6 +9,7 @@
 // old laptop — the whole point of server-side rendering the store.
 
 import { installTouchControls, isTouchPrimary } from './remote-touch';
+import { backoffMs } from './async-pool.ts';
 
 const video = document.getElementById('screen') as HTMLVideoElement;
 const stage = document.getElementById('stage') as HTMLDivElement;
@@ -36,6 +37,24 @@ const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
 let iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Consecutive attempts that got nowhere, so a tab left open on a store that is
+// switched off asks less and less often. Coming back to the tab, or anything
+// going right, starts over at the quick end.
+let misses = 0;
+const RETRY_CAP_MS = 20_000;
+let wake: (() => void) | null = null;
+async function retryPause(baseMs: number): Promise<void> {
+  await Promise.race([
+    sleep(backoffMs(misses++, baseMs, RETRY_CAP_MS)),
+    new Promise<void>((r) => { wake = r; }),
+  ]);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  misses = 0;
+  wake?.();
+});
 
 function setStatus(text: string | null) {
   statusEl.style.display = text ? '' : 'none';
@@ -237,8 +256,9 @@ async function session(patienceMs: number): Promise<void> {
     let msgs: Array<{ type: string; payload?: any }>;
     try {
       msgs = await signalPoll();
+      misses = 0;
     } catch {
-      await sleep(1500);
+      await retryPause(1500);
       continue;
     }
     for (const m of msgs) {
@@ -284,7 +304,7 @@ async function main() {
     const st = await getStatus();
     if (!st) {
       setStatus('Store server unreachable — retrying…');
-      await sleep(2500);
+      await retryPause(2500);
       continue;
     }
     // No kiosk mirroring right now but the server can mint private stores:
@@ -299,7 +319,7 @@ async function main() {
         ? 'Reconnecting to your store…'
         : 'Opening your own private store… (~30s)');
       const id = await requestInstance();
-      if (!id) { await sleep(4000); continue; }
+      if (!id) { await retryPause(4000); continue; }
       hostPeer = `host-${id}`;
       // Patience: a fresh instance still has a whole library to load before
       // its scene exists and the offer can come.
@@ -310,7 +330,7 @@ async function main() {
       await session(20_000);
     } else {
       setStatus('Store offline — start it with Remote Play on');
-      await sleep(2500);
+      await retryPause(2500);
       continue;
     }
     teardown();

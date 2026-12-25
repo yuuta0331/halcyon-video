@@ -15,6 +15,7 @@
 !tools/check-file-budget.mjs
 !tools/list-slots.mjs
 !tools/remote-play-server.mjs
+!tools/halcyon-build-identity.mjs
 
 # Local-only dev rigs that may sit inside the re-included dirs on a dev
 # checkout (absent from a clean clone; vite.config treats their entry pages

@@ -8,6 +8,8 @@
 // jellyfin_token / etc. to localStorage): two additional optional fields,
 // `jellyseerr_url` and `jellyseerr_apikey`.
 import { invoke } from '@tauri-apps/api/core';
+import { mapWithConcurrency } from './async-pool.ts';
+import { CollectionIdCache } from './seerr-collection-cache.ts';
 import { Movie } from './jellyfin';
 import { isDemoMode } from './demo-mode';
 import { resolveSeerrConfig as resolveSeerr, type SeerrConfig } from './seerr-config';
@@ -94,6 +96,30 @@ async function jellyseerrRequest(
   config: JellyseerrConfig,
   path: string,
   method: 'GET' | 'POST' = 'GET',
+  body?: unknown
+): Promise<any> {
+  if (method !== 'GET') return sendJellyseerrRequest(config, path, method, body);
+  // The same film is asked about by several boot syncs at once (requests,
+  // collection lookup, gaps); one answer serves them all while it is in flight.
+  // Callers only read the result.
+  const key = `${config.url} ${config.apiKey} ${path}`;
+  let pending = inFlight.get(key);
+  if (!pending) {
+    pending = sendJellyseerrRequest(config, path, method).finally(() => inFlight.delete(key));
+    inFlight.set(key, pending);
+  }
+  return pending;
+}
+
+const inFlight = new Map<string, Promise<any>>();
+
+// Per-title detail lookups running at once; each is a TMDB call on Jellyseerr's side.
+const DETAIL_CONCURRENCY = 8;
+
+async function sendJellyseerrRequest(
+  config: JellyseerrConfig,
+  path: string,
+  method: 'GET' | 'POST',
   body?: unknown
 ): Promise<any> {
   const url = `${config.url}${path}`;
@@ -195,8 +221,9 @@ export async function fetchComingSoonMovies(): Promise<Movie[]> {
 
       // Fetch each request's movie details concurrently -- sequential N+1
       // lookups would otherwise make boot latency scale with the size of the
-      // Jellyseerr request queue.
-      const detailResults = await Promise.all(items.map(async (req): Promise<Movie | null> => {
+      // Jellyseerr request queue. Bounded, because each one is a TMDB call on
+      // Jellyseerr's side and a page of fifty at once gets it rate-limited.
+      const detailResults = await mapWithConcurrency(items, DETAIL_CONCURRENCY, async (req): Promise<Movie | null> => {
         const media = req?.media;
         if (!media || media.mediaType !== 'movie') return null;
 
@@ -245,7 +272,7 @@ export async function fetchComingSoonMovies(): Promise<Movie[]> {
           console.warn(`[Jellyseerr] Failed to fetch movie details for tmdbId ${tmdbId}:`, detailErr);
           return null;
         }
-      }));
+      });
 
       for (const m of detailResults) {
         if (m) movies.push(m);
@@ -394,7 +421,8 @@ const GAP_FETCH_CONCURRENCY = 8;
  * movie belongs to — so ask about one member and read the collection off the
  * answer. That works regardless of how the BoxSet was built.
  *
- * One request per collection, batched; failures are skipped rather than
+ * One request per collection, a few at a time, and remembered between boots
+ * (seerr-collection-cache.ts); failures are skipped rather than
  * retried (a member Jellyseerr can't resolve just means no gaps for that set).
  */
 export async function resolveCollectionTmdbIds(
@@ -404,21 +432,25 @@ export async function resolveCollectionTmdbIds(
   const config = getJellyseerrConfig();
   if (!config || candidates.length === 0) return resolved;
 
-  const CONCURRENCY = 8;
-  for (let i = 0; i < candidates.length; i += CONCURRENCY) {
-    await Promise.all(
-      candidates.slice(i, i + CONCURRENCY).map(async ({ collectionName, memberTmdbId }) => {
-        try {
-          const d = await jellyseerrRequest(config, `/api/v1/movie/${memberTmdbId}`);
-          const id = d?.collection?.id;
-          if (typeof id === 'number' && id > 0) resolved.set(collectionName, id);
-        } catch {
-          // Jellyseerr 500s on titles TMDB can't serve; that collection simply
-          // shows no gaps, exactly as an unscraped one did before.
-        }
-      })
-    );
-  }
+  const cache = new CollectionIdCache();
+  await mapWithConcurrency(candidates, DETAIL_CONCURRENCY, async ({ collectionName, memberTmdbId }) => {
+    let id = cache.get(memberTmdbId);
+    if (id === undefined) {
+      try {
+        const d = await jellyseerrRequest(config, `/api/v1/movie/${memberTmdbId}`);
+        const found = d?.collection?.id;
+        id = typeof found === 'number' && found > 0 ? found : null;
+        cache.set(memberTmdbId, id);
+      } catch {
+        // Jellyseerr 500s on titles TMDB can't serve; that collection simply
+        // shows no gaps, exactly as an unscraped one did before. Not
+        // remembered: it may just as well be a server that is down.
+        return;
+      }
+    }
+    if (id) resolved.set(collectionName, id);
+  });
+  cache.save();
   console.log(
     `[Jellyseerr] Recovered ${resolved.size} TMDB collection id(s) from ${candidates.length} ` +
     'collection(s) whose BoxSet carried none.'

@@ -29,6 +29,20 @@ services:
       # subdomains, "all" disables the check. Refused requests explain
       # this and echo back the name they were refused under.
       # HALCYON_ALLOWED_HOSTS: halcyon.example.com
+      #
+      # Optional hardening, all off by default:
+      # Hosts the Jellyseerr/Romm proxy may reach (same syntax, an entry may
+      # carry a port). Unset, anyone who can open this page can use it to
+      # reach any http(s) address this machine can.
+      # HALCYON_PROXY_ALLOWED_HOSTS: romm.lan:8080,jellyseerr.lan
+      # Which sites may embed the store in a frame (a CSP source list).
+      # HALCYON_FRAME_ANCESTORS: "'self' https://dashboard.example.com"
+      # Most private Remote Play stores running at once (default 2; each is a
+      # whole browser). 0 turns them off.
+      # REMOTE_PLAY_MAX_INSTANCES: "0"
+      # "off" drops the script-src rule from the Content-Security-Policy, for
+      # a reverse proxy that injects its own scripts into the page.
+      # HALCYON_CSP: "off"
 
     volumes:
       # The Remote Play "seed": log into the store from any browser once

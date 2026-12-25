@@ -17,6 +17,7 @@
 //   romm_path_prefix (Tauri only) local filesystem prefix prepended to the
 //                    rom's server-relative path so {path} resolves on this host.
 import { invoke } from '@tauri-apps/api/core';
+import { mapWithConcurrency } from './async-pool.ts';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Movie } from './jellyfin';
 import { getSetting } from './settings';
@@ -45,6 +46,7 @@ const PER_PLATFORM_CAP = 96;
 // alphabetical fetch capped at the shelf size would shelve "the first N by
 // name" instead of the platform's most popular games.
 const PER_PLATFORM_FETCH = 500;
+const PLATFORM_CONCURRENCY = 6;
 // GAMES ONLY (games-only.ts): the games have the whole floor plan, so there is
 // no budget to split — every rom of every platform gets a shelf. The request
 // limit is a sanity ceiling on a single response, not a shelf budget; a
@@ -651,21 +653,28 @@ export async function fetchGames(): Promise<Movie[]> {
       : 0;
 
     // Per-platform rom lists are independent of each other (the platform list
-    // request already completed above), so fetch them all concurrently rather
-    // than one-at-a-time — with N enabled platforms this turns N sequential
-    // RTTs into one, which matters because loadGameMovies sits inside the
-    // boot-critical Promise.all/Promise.race in main.ts. allSettled (not
-    // Promise.all) so one platform's failure can't reject the whole batch —
-    // the previous per-platform try/catch tolerated that and this preserves it.
-    const results = await Promise.allSettled(
-      platforms.map((platform) =>
-        wholeLibrary
-          ? fetchAllPlatformRoms(config, platform.id)
-          : rommRequest(
-              config,
-              `/api/roms?platform_ids=${platform.id}&limit=${PER_PLATFORM_FETCH}&order_by=fs_name&order_dir=asc`
-            )
-      )
+    // request already completed above), so overlap them rather than paying N
+    // sequential round trips: loadGameMovies sits inside the boot-critical
+    // Promise.all/Promise.race in main.ts. But only a few at a time — Romm
+    // answers these from a small worker pool, so thirty platforms at once just
+    // queue there with their timeouts already running. Failures are kept as
+    // values so one platform's can't reject the whole batch.
+    const results = await mapWithConcurrency(
+      platforms,
+      PLATFORM_CONCURRENCY,
+      async (platform): Promise<PromiseSettledResult<any>> => {
+        try {
+          const value = wholeLibrary
+            ? await fetchAllPlatformRoms(config, platform.id)
+            : await rommRequest(
+                config,
+                `/api/roms?platform_ids=${platform.id}&limit=${PER_PLATFORM_FETCH}&order_by=fs_name&order_dir=asc`
+              );
+          return { status: 'fulfilled', value };
+        } catch (reason) {
+          return { status: 'rejected', reason };
+        }
+      }
     );
 
     for (let i = 0; i < platforms.length; i++) {
@@ -803,7 +812,7 @@ export async function launchGame(movie: Movie): Promise<LaunchResult> {
       if (hasTauri) {
         await openUrl(url); // system browser -- the webview stays on the store
       } else {
-        window.open(url, '_blank');
+        window.open(url, '_blank', 'noopener'); // it needn't hold a handle on the store
       }
       return 'webplayer';
     } catch (e) {

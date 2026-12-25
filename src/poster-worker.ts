@@ -1,38 +1,13 @@
-// IndexedDB v2: 'posters' stores raw image bytes, 'pixels' stores pre-decoded
-// RGBA pixel data so subsequent sessions skip createImageBitmap + canvas decode.
-let dbPromise: Promise<IDBDatabase | null> | null = null;
-function getDB(): Promise<IDBDatabase | null> {
-  if (!dbPromise) {
-    dbPromise = new Promise((resolve) => {
-      if (typeof indexedDB === 'undefined') {
-        resolve(null);
-        return;
-      }
-      const req = indexedDB.open('poster-cache-v2', 2);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('posters')) db.createObjectStore('posters');
-        if (!db.objectStoreNames.contains('pixels')) db.createObjectStore('pixels');
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    });
-  }
-  return dbPromise;
-}
+import { createGate } from './async-pool.ts';
+import { posterCacheGet, posterCacheKey, posterCachePut } from './poster-cache.ts';
 
-function dbGet<T>(db: IDBDatabase, store: string, key: string): Promise<T | undefined> {
-  return new Promise((resolve) => {
-    const req = db.transaction(store, 'readonly').objectStore(store).get(key);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => resolve(undefined);
-  });
-}
-
-function dbPut(db: IDBDatabase, store: string, key: string, value: unknown): void {
-  const tx = db.transaction(store, 'readwrite');
-  tx.objectStore(store).put(value, key);
-}
+// A server that accepts the connection and then goes quiet would otherwise hold
+// this worker, and every poster queued behind it, indefinitely.
+const FETCH_TIMEOUT_MS = 45_000;
+// The clock above starts when fetch() is called, even while the request waits
+// for one of the browser's few connections. Queue here instead, or a slow
+// server would time out posters it was never asked for.
+const downloadGate = createGate(2);
 
 interface PixelEntry {
   high: ArrayBuffer;
@@ -284,14 +259,14 @@ self.onmessage = async (e) => {
   // same one (rounded — the aspect is derived from floats on the main thread).
   const faKey = faceAspect ? Math.round(faceAspect * 1000) / 1000 : undefined;
   try {
-    const db = url ? await getDB() : null;
+    const key: string | null = url ? posterCacheKey(url) : null;
 
     // Fast path: pre-decoded pixel data already in IndexedDB — skip all image
     // decoding. This is the common case after the first session has warmed up.
     // The fit mode is baked into the stored pixels, so a hit requires the same
     // mode (a medium swap re-decodes from the still-cached raw bytes).
-    if (db && url) {
-      const cached = await dbGet<PixelEntry>(db, 'pixels', url);
+    if (key) {
+      const cached = await posterCacheGet<PixelEntry>('pixels', key);
       if (cached && cached.v === PIXELS_VERSION && cached.mode === mode
           && (mode !== 'cart' || cached.fa === faKey)) {
         let edgeBusy = cached.edgeBusy;
@@ -302,7 +277,10 @@ self.onmessage = async (e) => {
           bandEnergy = res.bandEnergy;
           cached.edgeBusy = edgeBusy;
           cached.bandEnergy = bandEnergy;
-          dbPut(db, 'pixels', url, cached);
+          // Copies: the write can still be pending when the buffers are transferred.
+          await posterCachePut('pixels', key, {
+            ...cached, high: cached.high.slice(0), low: cached.low.slice(0),
+          });
         }
         self.postMessage(
           { id, highResData: cached.high, lowResData: cached.low, leftmostColor: cached.color, edgeBusy, bandEnergy, success: true },
@@ -318,7 +296,7 @@ self.onmessage = async (e) => {
       rawBytes = buffer;
     } else {
       // Web fetch — check raw-bytes cache first, then network.
-      const byteCached = db ? await dbGet<ArrayBuffer>(db, 'posters', url) : undefined;
+      const byteCached = key ? await posterCacheGet<ArrayBuffer>('posters', key) : undefined;
       if (byteCached) {
         rawBytes = byteCached;
       } else {
@@ -326,41 +304,43 @@ self.onmessage = async (e) => {
         // URL rides in the query because its server never answers CORS —
         // unwrap it into the header-addressed same-origin /dev-proxy request
         // the vite middleware expects (vite.config.ts integrationProxyPlugin).
-        let response: Response;
-        if (url.startsWith('/dev-proxy?')) {
-          const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
-          const target = q.get('art') || '';
-          const auth = q.get('auth');
-          const alt = q.get('alt');
-          const proxied = (t: string, withAuth: boolean) => {
-            const headers: Record<string, string> = { 'X-Proxy-Target': t };
-            if (withAuth && auth) headers['Authorization'] = auth;
-            return fetch('/dev-proxy', { headers });
-          };
-          response = await proxied(target, true);
-          // A miss on the local copy falls back to whatever remote link the
-          // integration recorded. The content-type test matters as much as the
-          // status: a dead ScreenScraper link answers 200 with a plain-text
-          // error page, which would otherwise be handed to the decoder.
-          const looksLikeImage = (r: Response) =>
-            r.ok && (r.headers.get('content-type') || '').startsWith('image');
-          if (!looksLikeImage(response) && alt) {
-            response = await proxied(alt, false);
+        rawBytes = await downloadGate(async () => {
+          let response: Response;
+          if (url.startsWith('/dev-proxy?')) {
+            const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+            const target = q.get('art') || '';
+            const auth = q.get('auth');
+            const alt = q.get('alt');
+            const proxied = (t: string, withAuth: boolean) => {
+              const headers: Record<string, string> = { 'X-Proxy-Target': t };
+              if (withAuth && auth) headers['Authorization'] = auth;
+              return fetch('/dev-proxy', { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+            };
+            response = await proxied(target, true);
+            // A miss on the local copy falls back to whatever remote link the
+            // integration recorded. The content-type test matters as much as the
+            // status: a dead ScreenScraper link answers 200 with a plain-text
+            // error page, which would otherwise be handed to the decoder.
+            const looksLikeImage = (r: Response) =>
+              r.ok && (r.headers.get('content-type') || '').startsWith('image');
+            if (!looksLikeImage(response) && alt) {
+              response = await proxied(alt, false);
+            }
+          } else {
+            response = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
           }
-        } else {
-          response = await fetch(url, { mode: 'cors' });
-        }
-        if (!response.ok) throw new Error(`Failed to fetch: ${response.statusText}`);
-        rawBytes = await response.arrayBuffer();
-        if (db) dbPut(db, 'posters', url, rawBytes.slice(0));
+          if (!response.ok) throw new Error(`Failed to fetch: ${response.statusText}`);
+          return response.arrayBuffer();
+        });
+        if (key) void posterCachePut('posters', key, rawBytes.slice(0));
       }
     }
 
     const { highResData, lowResData, hexColor, edgeBusy, bandEnergy } = await decodeImageBytes(rawBytes, mode, faceAspect);
 
     // Persist decoded pixels so the next session skips decode entirely.
-    if (db && url) {
-      dbPut(db, 'pixels', url, { high: highResData.slice(0), low: lowResData.slice(0), color: hexColor, edgeBusy, bandEnergy, mode, fa: faKey, v: PIXELS_VERSION });
+    if (key) {
+      void posterCachePut('pixels', key, { high: highResData.slice(0), low: lowResData.slice(0), color: hexColor, edgeBusy, bandEnergy, mode, fa: faKey, v: PIXELS_VERSION });
     }
 
     self.postMessage(

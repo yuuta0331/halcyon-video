@@ -31,7 +31,17 @@ const MAX_BODY = 256 * 1024; // an SDP runs ~10-20KB
 const PEER_TTL_MS = 5 * 60 * 1000;
 const LONG_POLL_MS = 25_000;
 
-const CAP = Math.max(1, Number(process.env.REMOTE_PLAY_MAX_INSTANCES) || 2);
+// 0 switches private instances off: each one is a whole browser rendering a
+// store, started by anyone who can open /remote.html.
+const CAP = (() => {
+  const raw = (process.env.REMOTE_PLAY_MAX_INSTANCES ?? "").trim();
+  const n = Number(raw);
+  return raw && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 2;
+})();
+// Mailboxes are created by whoever names one, so bound how many there can be
+// and how long a name is. A session uses two.
+const MAX_BOXES = 256;
+const MAX_PEER_NAME = 64;
 const IDLE_KILL_MS = Number(process.env.REMOTE_PLAY_IDLE_MS) || 180_000;
 const BEAT_TIMEOUT_MS = 60_000; // crashed page: heartbeats stop
 const BOOT_GRACE_MS = 90_000;   // full library boot can be slow — don't reap it
@@ -43,6 +53,18 @@ export function remotePlayPlugin() {
   const box = (peer) => {
     let b = boxes.get(peer);
     if (!b) {
+      if (boxes.size >= MAX_BOXES) {
+        // Map order is creation order: drop the oldest nobody is listening on,
+        // or the oldest outright. Never the kiosk's own.
+        const names = [...boxes.keys()].filter((p) => p !== "host");
+        const victim = names.find((p) => !boxes.get(p).waiter) ?? names[0];
+        const gone = boxes.get(victim);
+        if (gone?.waiter) {
+          clearTimeout(gone.waiter.timer);
+          json(gone.waiter.res, 200, { msgs: [] });
+        }
+        boxes.delete(victim);
+      }
       b = { msgs: [], waiter: null, lastSeen: Date.now() };
       boxes.set(peer, b);
     }
@@ -51,6 +73,7 @@ export function remotePlayPlugin() {
   const json = (res, code, obj) => {
     res.statusCode = code;
     res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store"); // mail, and live TURN credentials
     res.end(JSON.stringify(obj));
   };
   // Release a peer's hanging long-poll with whatever is queued.
@@ -67,11 +90,15 @@ export function remotePlayPlugin() {
     const chunks = [];
     let total = 0;
     req.on("data", (c) => {
+      if (total > MAX_BODY) return;
       total += c.length;
-      if (total <= MAX_BODY) chunks.push(c);
+      if (total <= MAX_BODY) return void chunks.push(c);
+      chunks.length = 0;
+      res.setHeader("Connection", "close"); // don't sit through the rest of it
+      json(res, 413, { error: "too large" });
     });
     req.on("end", () => {
-      if (total > MAX_BODY) return json(res, 413, { error: "too large" });
+      if (total > MAX_BODY) return;
       try {
         cb(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
       } catch (err) {
@@ -90,6 +117,7 @@ export function remotePlayPlugin() {
   let seed = null;
   try {
     seed = validSeed(JSON.parse(fs.readFileSync(SEED_FILE, "utf8")));
+    fs.chmodSync(SEED_FILE, 0o600); // written world-readable by older versions
   } catch { /* no seed yet — instances fall back to the demo library */ }
 
   const SEED_KEY = /^(bb_|jellyfin_|jellyseerr_|romm_)/;
@@ -161,6 +189,12 @@ export function remotePlayPlugin() {
       // Both ends of a private instance's stream live on THIS machine, so the
       // relay must accept peers that share its own address.
       "allow-loopback-peers",
+      // …but only for the UDP media WebRTC actually relays. RFC 6062 TCP relays
+      // are never used by a browser, and next to allow-loopback-peers they would
+      // let anyone who read /__remote/status open TCP connections to services
+      // listening on this machine's loopback.
+      "no-tcp-relay",
+      "no-multicast-peers",
       // Unprivileged child: everything coturn would write under /var or /run
       // has to move somewhere this user owns.
       `pidfile=${path.join(os.tmpdir(), "halcyon-turn.pid")}`,
@@ -264,7 +298,8 @@ export function remotePlayPlugin() {
       reapedStale = true;
       try { execSync(`pkill -f 'chrom.*${marker()}' 2>/dev/null || true`, { stdio: "ignore" }); } catch { /* none */ }
     }
-    const id = "i" + Math.random().toString(36).slice(2, 8);
+    // Unguessable: the id is all it takes to join someone's private store.
+    const id = "i" + crypto.randomBytes(9).toString("hex");
     const rec = { id, browser: null, starting: true, createdAt: Date.now(), lastBeat: Date.now(), zeroSince: Date.now() };
     instances.set(id, rec);
     try {
@@ -345,7 +380,7 @@ export function remotePlayPlugin() {
 
     if (req.method === "GET" && url.startsWith("/__remote/poll")) {
       const peer = new URL(url, "http://x").searchParams.get("peer") ?? "";
-      if (!peer) return json(res, 400, { error: "missing peer" });
+      if (!peer || peer.length > MAX_PEER_NAME) return json(res, 400, { error: "missing peer" });
       const b = box(peer);
       b.lastSeen = now;
       if (b.msgs.length) return json(res, 200, { msgs: b.msgs.splice(0) });
@@ -376,7 +411,8 @@ export function remotePlayPlugin() {
       const running = [...instances.values()].length;
       return json(res, 200, {
         hostOnline,
-        instances: { cap: CAP, running, seeded: !!seed },
+        // Absent when switched off, which remote.html reads as "shared only".
+        ...(CAP > 0 ? { instances: { cap: CAP, running, seeded: !!seed } } : {}),
         iceServers: iceServers(),
       });
     }
@@ -384,11 +420,14 @@ export function remotePlayPlugin() {
     if (req.method === "POST" && url.startsWith("/__remote/send")) {
       return readBody(req, res, (m) => {
         const to = String(m.to ?? "");
-        if (!to || typeof m.type !== "string") return json(res, 400, { error: "need to/type" });
+        const from = String(m.from ?? "");
+        if (!to || typeof m.type !== "string" || to.length > MAX_PEER_NAME || from.length > MAX_PEER_NAME) {
+          return json(res, 400, { error: "need to/type" });
+        }
         const b = box(to);
-        b.msgs.push({ from: String(m.from ?? ""), type: m.type, payload: m.payload });
+        b.msgs.push({ from, type: m.type, payload: m.payload });
         if (b.msgs.length > 64) b.msgs.splice(0, b.msgs.length - 64);
-        box(String(m.from ?? "")).lastSeen = now; // sending marks presence too
+        if (from) box(from).lastSeen = now; // sending marks presence too
         flush(to);
         return json(res, 200, {});
       });
@@ -402,7 +441,12 @@ export function remotePlayPlugin() {
           if (SEED_KEY.test(k) && !SEED_SKIP.has(k) && typeof v === "string") clean[k] = v;
         }
         seed = clean;
-        try { fs.writeFileSync(SEED_FILE, JSON.stringify(clean, null, 2)); } catch { /* ro fs — memory-only seed */ }
+        // Holds the media-server token (and any Romm/Jellyseerr key): owner only.
+        // `mode` applies to a new file, chmod to one that already existed.
+        try {
+          fs.writeFileSync(SEED_FILE, JSON.stringify(clean, null, 2), { mode: 0o600 });
+          fs.chmodSync(SEED_FILE, 0o600);
+        } catch { /* ro fs — memory-only seed */ }
         return json(res, 200, {});
       });
     }
