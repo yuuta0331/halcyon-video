@@ -16,6 +16,7 @@
 // and plex.tv sends `access-control-allow-origin: *`. Verified on the wire, so
 // this backend needs no Rust command and behaves the same in the browser build
 // as in the desktop one.
+import { ProgressThrottle } from './progress-throttle.ts';
 import type {
   Episode,
   Library,
@@ -85,6 +86,13 @@ export function normalizePlexUrl(url: string): string {
   return cleaned;
 }
 
+// fetch() has no timeout of its own: a server that accepts and never answers
+// (asleep, or a stale LAN address) hung boot for good. Generous for the library,
+// where one listing can carry thousands of titles.
+const LIBRARY_TIMEOUT_MS = 180_000;
+const PLEX_TV_TIMEOUT_MS = 20_000;
+const STATE_TIMEOUT_MS = 20_000;
+
 async function plexJson<T = any>(
   url: string,
   token?: string,
@@ -93,6 +101,7 @@ async function plexJson<T = any>(
   const res = await fetch(url, {
     method: init?.method ?? 'GET',
     headers: plexHeaders(token),
+    signal: AbortSignal.timeout(url.startsWith(PLEX_TV) ? PLEX_TV_TIMEOUT_MS : LIBRARY_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`Plex HTTP error ${res.status} for ${redactToken(url)}`);
@@ -129,6 +138,7 @@ export async function createPlexPin(): Promise<PlexPin> {
   const res = await fetch(`${PLEX_TV}/api/v2/pins?strong=true`, {
     method: 'POST',
     headers: plexHeaders(),
+    signal: AbortSignal.timeout(PLEX_TV_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Plex PIN request failed (HTTP ${res.status})`);
   const pin = JSON.parse(await res.text());
@@ -154,6 +164,7 @@ export async function createPlexPin(): Promise<PlexPin> {
 export async function pollPlexPin(pinId: number): Promise<string | null> {
   const res = await fetch(`${PLEX_TV}/api/v2/pins/${pinId}`, {
     headers: plexHeaders(),
+    signal: AbortSignal.timeout(PLEX_TV_TIMEOUT_MS),
   });
   if (res.status === 404) throw new Error('This sign-in code expired — start again.');
   if (!res.ok) throw new Error(`Plex PIN poll failed (HTTP ${res.status})`);
@@ -220,7 +231,10 @@ export async function fetchPlexServers(accountToken: string): Promise<PlexServer
 /** True = token still good against THIS server. Throws on a network blip. */
 export async function validatePlexToken(server: string, token: string): Promise<boolean> {
   const url = `${normalizePlexUrl(server)}/identity`;
-  const res = await fetch(url, { headers: plexHeaders(token) });
+  const res = await fetch(url, {
+    headers: plexHeaders(token),
+    signal: AbortSignal.timeout(STATE_TIMEOUT_MS),
+  });
   if (res.status === 401 || res.status === 403) return false;
   if (!res.ok) throw new Error(`Plex reachability check failed (HTTP ${res.status})`);
   return true;
@@ -621,6 +635,7 @@ export async function stopPlexTranscode(
     const params = new URLSearchParams({ session: sessionId, 'X-Plex-Token': token });
     await fetch(`${normalizePlexUrl(server)}/video/:/transcode/universal/stop?${params}`, {
       headers: plexHeaders(token),
+      signal: AbortSignal.timeout(STATE_TIMEOUT_MS),
     });
   } catch (e: any) {
     console.warn('[Plex] Failed to stop transcode session:', e);
@@ -641,13 +656,19 @@ export async function stopPlexTranscode(
  */
 async function plexStateCall(server: string, token: string, path: string): Promise<void> {
   try {
-    await fetch(`${normalizePlexUrl(server)}${path}`, { headers: plexHeaders(token) });
+    await fetch(`${normalizePlexUrl(server)}${path}`, {
+      headers: plexHeaders(token),
+      signal: AbortSignal.timeout(STATE_TIMEOUT_MS),
+    });
   } catch (e) {
     console.warn('[Plex] playback state report failed:', e);
   }
 }
 
+const progressThrottle = new ProgressThrottle();
+
 export async function reportPlexPlaybackStart(): Promise<void> {
+  progressThrottle.reset();
   // No-op by design: Plex has no "started" write that isn't part of a timeline
   // session, and the store only ever reads back offset and count. Kept so the
   // provider surface stays the same shape as every other backend's.
@@ -657,8 +678,10 @@ export async function reportPlexPlaybackProgress(
   server: string,
   token: string,
   itemId: string,
-  positionTicks: number
+  positionTicks: number,
+  isPaused = false
 ): Promise<void> {
+  if (!progressThrottle.shouldSend({ itemId, positionTicks, isPaused })) return;
   const ms = Math.round(positionTicks / TICKS_PER_MS);
   await plexStateCall(
     server,
@@ -675,6 +698,7 @@ export async function reportPlexPlaybackStopped(
   positionTicks: number,
   runTimeTicks?: number
 ): Promise<void> {
+  progressThrottle.reset();
   const ms = Math.round(positionTicks / TICKS_PER_MS);
   // Past ~90% is a finish, not a pause — mark it watched and clear the resume
   // point, which is what every other Plex client does and what the store's

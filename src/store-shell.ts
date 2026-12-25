@@ -7,6 +7,7 @@
 // the layout-validator hookup. Every function takes the StoreScene as its
 // first parameter and reads/writes scene state exactly as the original
 // methods did — behaviour-preserving move, not a redesign.
+import { usesCheapResourceGraph } from './perf/resource-profile';
 import * as THREE from 'three';
 import { Movie } from './jellyfin';
 import { assetUrl } from './asset-url';
@@ -582,6 +583,7 @@ export function buildStore(scene: StoreScene) {
     // Add a PointLight directly in front of the glowing sign to illuminate the tower and building front
     const logoLightColor = new THREE.Color(theme.palette.secondary);
     const logoLight = new THREE.PointLight(logoLightColor, 15, 30); // Warm theme light
+    logoLight.visible = !usesCheapResourceGraph(); // exterior glow only, but every pixel pays
     logoLight.position.set(facade.logoAnchor.x, facade.logoAnchor.y, facade.logoAnchor.z + 3.5);
     logoLight.castShadow = true;
     logoLight.shadow.bias = -0.002;
@@ -1022,7 +1024,9 @@ export function buildStore(scene: StoreScene) {
   // queueStructuralShadowRefresh(). Quality 'low' skips the shadows
   // entirely (the lights stay, so brightness balance holds).
   scene.trofferKeyLights = [];
-  {
+  // The cheap graph has no shadows for these to cast and cannot pay for a
+  // dozen per-pixel spots: perf/lean-lighting.ts carries the room instead.
+  if (!usesCheapResourceGraph()) {
     const keyY = ceilingY - 0.2; // just under the tiles, below the roof slab
     const halfAngle = THREE.MathUtils.degToRad(62);
     const trofferShadows = scene.effectiveQuality !== 'low' && !scene.softwareGL;
@@ -3100,7 +3104,10 @@ export function buildMarqueeBulbs(scene: StoreScene, storeWidth: number, backWal
 
   if (spots.length === 0) return;
 
-  const bulbGeo = new THREE.SphereGeometry(bulbRadius, 8, 6);
+  // ~800 bulbs: an octahedron each is plenty at headset distance.
+  const bulbGeo = usesCheapResourceGraph()
+    ? new THREE.OctahedronGeometry(bulbRadius, 0)
+    : new THREE.SphereGeometry(bulbRadius, 8, 6);
   const bulbMat = new THREE.MeshStandardMaterial({
     color: 0x20140a,
     emissive: new THREE.Color(0xffd9a0),

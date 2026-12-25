@@ -10,6 +10,9 @@ import { recordInspect } from './clerk-recommend';
 import { retailAudio } from './audio';
 import type { StoreScene } from './three-scene';
 import { t } from './i18n';
+import { prefetchInspectCaseArt } from './store-inspect';
+import { isDiscoveryRequested } from './jellyseerr';
+import { xrTitleAction, type XrTitleAction } from './xr/title-info';
 
 // Max reach (ft) for walk-mode click interactions — beyond this a raycast
 // hit is out of arm's-plus-a-step range and the click is ignored.
@@ -334,20 +337,55 @@ export function pickWalkSlotFromRay(
 ): MovieSlot | null {
   bindSlotRaycaster(scene._raycaster, scene.camera, origin, direction, maxDist);
   const intersects = scene._raycaster.intersectObjects(scene.scene.children, true);
-  for (const hit of intersects) {
+  scene._raycaster.far = Infinity; // shared with the page's own click picking
+  return pickNearestVisibleSlotFromHits(
+    intersects,
+    (object, instanceId) => getSlotFromIntersection(scene, object, instanceId),
+    maxDist,
+  );
+}
+
+/** Nearest valid visible MovieSlot along an already-sorted raycast list. */
+export function pickNearestVisibleSlotFromHits(
+  hits: ReadonlyArray<{ distance: number; instanceId?: number; object: THREE.Object3D }>,
+  resolveSlot: (object: THREE.Object3D, instanceId: number) => MovieSlot | null,
+  maxDist: number,
+): MovieSlot | null {
+  for (const hit of hits) {
     if (hit.distance > maxDist) break;
     if (hit.instanceId === undefined) continue;
-    const slot = scene.getSlotFromIntersection(hit.object, hit.instanceId);
+    const slot = resolveSlot(hit.object, hit.instanceId);
     if (slot && !slot.hidden) return slot;
   }
   return null;
 }
 
 /**
- * JP-3 select: highlight / notify without leaving XR or stealing the HMD.
- * Physical grab belongs to JP-4.
+ * Distance to the nearest solid thing along a ray, or null within `maxDist`.
+ * Used once when an XR panel opens, to keep it out of the shelf ahead.
  */
-export function xrSelectSlot(scene: StoreScene, slot: MovieSlot) {
+export function nearestObstacleDistance(
+  scene: StoreScene,
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  maxDist: number,
+): number | null {
+  bindSlotRaycaster(scene._raycaster, scene.camera, origin, direction, maxDist);
+  const hits = scene._raycaster.intersectObjects(scene.scene.children, true);
+  scene._raycaster.far = Infinity; // shared with the page's own click picking
+  for (const hit of hits) {
+    // The raycaster ignores `visible`, and the player's own rays are in there.
+    let solid = true;
+    for (let o: THREE.Object3D | null = hit.object; o && solid; o = o.parent) {
+      if (!o.visible || o.name === 'xr-player-rig') solid = false;
+    }
+    if (solid) return hit.distance;
+  }
+  return null;
+}
+
+/** Point the store's shelf cursor at `slot`. */
+function adoptSlotSelection(scene: StoreScene, slot: MovieSlot): void {
   scene.selectedLibraryIdx = slot.libraryIdx;
   if (slot.source === 'fixture') {
     scene.selectedUnitSource = 'fixture';
@@ -362,10 +400,55 @@ export function xrSelectSlot(scene: StoreScene, slot: MovieSlot) {
   scene.selectedShelf = slot.shelfIdx;
   scene.selectedCol = slot.col;
   scene.isBrowsingNewReleasesDirectly = false;
+}
+
+/**
+ * XR select: highlight / notify without leaving XR or stealing the HMD. The
+ * runtime opens the title panel. Physical grab belongs to JP-4.
+ */
+export function xrSelectSlot(scene: StoreScene, slot: MovieSlot) {
+  adoptSlotSelection(scene, slot);
   scene.loadAllArtworkForActiveLibrary();
+  prefetchInspectCaseArt(scene, slot.movie);
   retailAudio.playBoxPickup();
   recordInspect(slot.movie);
   if (scene.onSelectionChange) scene.onSelectionChange(slot.movie);
   scene.onConsoleLog(`[XR] Selected "${slot.movie.title}".`, 'system');
   scene.requestRender();
+}
+
+/** What the title panel can offer for this case, matching selectAction(). */
+export function xrSlotAction(scene: StoreScene, slot: MovieSlot): XrTitleAction | null {
+  if (!scene.onBrowseConfirm) return null; // no page behind the store (harness)
+  return xrTitleAction(slot.movie, {
+    carryMode: scene.carryMode,
+    requested: isDiscoveryRequested(slot.movie.tmdbId),
+    // The back room lockout and a running checkout own the store.
+    locked: scene.mode === 'backroom' || scene.checkoutRunning,
+  });
+}
+
+/**
+ * After VR has ended: hold the same case up on the flat page and confirm it.
+ * onBrowseConfirm is the page's own path (version picker, candy counter, play
+ * flourish, player, order dialog), so VR adds no second way to start a film.
+ */
+export function xrConfirmSlotOnPage(scene: StoreScene, slot: MovieSlot): void {
+  if (!xrSlotAction(scene, slot)) return;
+  if (scene.isWalkAroundMode) scene.toggleWalkAround();
+  scene.hideOverviewVisuals();
+  if (scene.personEndcap) scene.closePersonEndcap(false);
+  scene.releaseSearchDock();
+  scene.walkReturnPose = null;
+  adoptSlotSelection(scene, slot);
+  scene.mode = 'inspect';
+  scene.isFlipped = false; scene.heroSpine = false;
+  scene.selectedBackCoverRegionIdx = -1;
+  scene.highlightedBackRegionName = '';
+  scene.resetHeroFace();
+  scene.updateColsCount();
+  scene.onModeChange?.(scene.mode);
+  scene.updateCameraTarget();
+  scene.loadAllArtworkForActiveLibrary();
+  scene.onBrowseConfirm?.();
 }

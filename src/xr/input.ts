@@ -1,7 +1,9 @@
 // WebXR controllers: target-ray + grip, select/squeeze state, no hand tracking.
 
 import * as THREE from 'three';
+import { STORE_UNITS_PER_METER } from '../platform';
 import { WALK_INTERACT_RANGE } from '../store-walk';
+import { XR_UI_RENDER_ORDER } from './ui/panel-layout';
 
 export { ignoreHandTrackingSource, readXrGamepadStick } from './input-policy';
 
@@ -39,21 +41,31 @@ export function emptyControllerSnapshot(): XrControllerSnapshot {
   };
 }
 
-export function makeControllerRay(): THREE.Line {
-  const geom = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0, 0, -WALK_INTERACT_RANGE),
-  ]);
-  const mat = new THREE.LineBasicMaterial({
+/**
+ * `length` is in store units, like the pick range it shows, so the visible ray
+ * ends where a trigger pull stops reaching. A thin tube, because WebGL lines
+ * are one pixel wide and vanish in a headset.
+ */
+export function makeControllerRay(length = WALK_INTERACT_RANGE): THREE.Mesh {
+  const metres = length / STORE_UNITS_PER_METER;
+  const geom = new THREE.CylinderGeometry(0.0012, 0.0022, metres, 6, 1, true);
+  geom.rotateX(-Math.PI / 2); // cylinder top (the thin end) points along -Z
+  geom.translate(0, 0, -metres / 2);
+  const mat = new THREE.MeshBasicMaterial({
     color: 0xffd56a,
     depthTest: true,
+    depthWrite: false,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.9,
+    fog: false,
+    toneMapped: false,
   });
-  const line = new THREE.Line(geom, mat);
-  line.name = 'xr-target-ray';
-  line.frustumCulled = false;
-  return line;
+  const ray = new THREE.Mesh(geom, mat);
+  ray.name = 'xr-target-ray';
+  ray.userData.xrRayLength = metres;
+  ray.renderOrder = XR_UI_RENDER_ORDER + 1; // over the panel it points at
+  ray.frustumCulled = false;
+  return ray;
 }
 
 export function makeGripMarker(): THREE.Mesh {

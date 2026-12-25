@@ -17,6 +17,7 @@
 
 import type { StoreScene } from './three-scene';
 import { retailAudio } from './audio';
+import { backoffMs } from './async-pool.ts';
 
 type GetScene = () => StoreScene | null | undefined;
 
@@ -175,6 +176,7 @@ async function startHost(token: number): Promise<void> {
         }).catch(() => { /* server gone — reaper gets us anyway */ });
       }, 20_000)
     : 0;
+  let misses = 0; // consecutive failed polls, for the backoff
   try {
     while (running && token === runToken) {
       let msgs: Array<{ from: string; type: string; payload?: any }>;
@@ -182,8 +184,9 @@ async function startHost(token: number): Promise<void> {
         const r = await fetch(POLL_URL, { signal: AbortSignal.timeout(35_000) });
         if (!r.ok) throw new Error(String(r.status));
         msgs = (await r.json()).msgs ?? [];
+        misses = 0;
       } catch {
-        await sleep(2000);
+        await sleep(backoffMs(misses++, 2000, 20_000));
         continue;
       }
       if (!running || token !== runToken) return;

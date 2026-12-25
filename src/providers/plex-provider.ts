@@ -204,7 +204,7 @@ export class PlexProvider implements MediaSourceProvider {
     itemId: string,
     progress: PlaybackProgress
   ): Promise<void> {
-    return reportPlexPlaybackProgress(server, session.accessToken, itemId, progress.positionTicks);
+    return reportPlexPlaybackProgress(server, session.accessToken, itemId, progress.positionTicks, progress.isPaused);
   }
 
   async reportPlaybackStopped(

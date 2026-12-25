@@ -58,10 +58,17 @@
           <div class="boot-logo-container">
             <svg class="bb-logo-svg" viewBox="0 0 640 400"><use href="#bb-ticket-logo"/></svg>
           </div>
+          <!-- One bar and one sentence (src/ui/boot-progress.ts) -->
+          <div class="boot-status">
+            <h1 class="boot-title" id="boot-title">Opening the store</h1>
+            <div class="boot-progress indeterminate" id="boot-progress" role="progressbar"
+                 aria-label="Opening the store" aria-valuemin="0" aria-valuemax="100"></div>
+            <p class="boot-detail" id="boot-detail">This can take a minute or two.</p>
+          </div>
           <!-- Boot Terminal/Console -->
           <div class="boot-console">
             <div class="boot-console-header">
-              <span>HTPC Operations Log</span>
+              <span id="boot-log-title">Startup log</span>
               <span class="pulse-indicator"></span>
             </div>
             <div class="boot-console-logs" id="boot-console-logs-container">
@@ -98,7 +105,11 @@
         <div id="browse-hint"></div>
       </div>
 
-      <button id="xr-enter-btn" type="button" hidden>Enter VR</button>
+      <!-- Enter VR, and what it is waiting for (src/ui/vr-entry.ts) -->
+      <div id="vr-entry" role="group" aria-label="Enter VR" hidden>
+        <button id="xr-enter-btn" type="button" aria-describedby="vr-entry-note" hidden>Enter VR</button>
+        <p id="vr-entry-note"></p>
+      </div>
 
       <!-- Debug Console Overlay -->
       <div id="dev-console">
@@ -115,10 +126,10 @@
            (a 1993 rental POS terminal): gold title/footer bars,
            black body, reverse-video selection. Same action ids as the counter
            CRT (see counter-terminal.ts) so labels match across both views. -->
-      <div id="power-menu-overlay">
+      <div id="power-menu-overlay" role="dialog" aria-modal="true" aria-labelledby="power-menu-title">
         <div class="power-card crt-page">
           <header class="crt-titlebar">
-            <h2 class="power-title">MANAGER TERMINAL — SYSTEM CONTROL</h2>
+            <h2 class="power-title" id="power-menu-title">MANAGER TERMINAL — SYSTEM CONTROL</h2>
             <span class="crt-titlebar-right">HALCYON VIDEO</span>
           </header>
           <div class="crt-body">
@@ -148,10 +159,10 @@
            rows, gold footer bar carrying the selected row's one-line hint and
            the page indicator (paging replaces scrolling — see
            updateSettingsCrtChrome in main.ts). -->
-      <div id="settings-drawer-overlay">
+      <div id="settings-drawer-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-drawer-title">
         <div class="settings-card crt-page">
           <header class="crt-titlebar">
-            <h2 class="settings-title">STORE SETTINGS</h2>
+            <h2 class="settings-title" id="settings-drawer-title">STORE SETTINGS</h2>
             <span class="crt-titlebar-right">HALCYON VIDEO</span>
           </header>
           <div class="crt-body">
@@ -168,9 +179,9 @@
       </div>
 
       <!-- Exit Confirmation — small CRT panel (same POS tokens as the drawer) -->
-      <div id="exit-confirm-overlay">
+      <div id="exit-confirm-overlay" role="alertdialog" aria-modal="true" aria-labelledby="exit-confirm-title">
         <div class="exit-card crt-panel">
-          <h2 class="exit-title crt-panel-title">EXIT APPLICATION?</h2>
+          <h2 class="exit-title crt-panel-title" id="exit-confirm-title">EXIT APPLICATION?</h2>
           <p class="exit-desc">CLOSE HALCYON VIDEO AND RETURN TO THE SYSTEM?</p>
           <div class="exit-options">
             <button class="exit-btn" id="btn-confirm-exit">YES, EXIT</button>
@@ -198,12 +209,12 @@
       </div>
 
       <!-- Jellyfin Connection / Login Overlay -->
-      <div id="login-overlay">
+      <div id="login-overlay" role="dialog" aria-modal="true" aria-labelledby="login-dialog-title">
         <div class="login-logo-container">
           <svg class="bb-logo-svg" viewBox="0 0 640 400"><use href="#bb-ticket-logo"/></svg>
         </div>
         <div class="login-card">
-          <h2 class="login-title">HTPC Connection Center</h2>
+          <h2 class="login-title" id="login-dialog-title">HTPC Connection Center</h2>
           <p class="login-subtitle">Configure your media sources and integrations</p>
           
           <form id="login-form">
@@ -225,19 +236,19 @@
 
                 <div class="input-group">
                   <label for="login-url">Server Address</label>
-                  <input type="text" id="login-url" placeholder="http://192.168.1.50:8096" value="http://localhost:8096" required />
+                  <input type="text" id="login-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="http://192.168.1.50:8096" value="http://localhost:8096" required />
                 </div>
 
                 <!-- Jellyfin signs in against the server itself. -->
                 <div id="login-direct-creds">
                   <div class="input-group">
                     <label for="login-user">Username</label>
-                    <input type="text" id="login-user" placeholder="Enter username" />
+                    <input type="text" id="login-user" autocomplete="username" autocapitalize="none" spellcheck="false" />
                   </div>
 
                   <div class="input-group">
                     <label for="login-pass">Password</label>
-                    <input type="password" id="login-pass" placeholder="Enter password (optional)" />
+                    <input type="password" id="login-pass" autocomplete="current-password" placeholder="Enter password (optional)" />
                   </div>
                 </div>
 
@@ -302,7 +313,7 @@
               </div>
             </div>
 
-            <div class="login-error" id="login-error-msg"></div>
+            <div class="login-error" id="login-error-msg" role="alert"></div>
 
             <div class="login-actions">
               <button type="submit" class="login-btn primary-btn" id="btn-login-submit">Connect & Sync</button>
@@ -350,7 +361,7 @@
            quality versions (4K + 1080p — Movie.versions) and the
            not-in-stock ORDER / NOT INTERESTED choice (main.ts openListPicker
            sets the label per use). -->
-      <div id="version-picker-overlay">
+      <div id="version-picker-overlay" role="dialog" aria-modal="true" aria-labelledby="version-picker-title">
         <div class="episode-card version-card crt-panel">
           <div class="episode-card-header crt-panel-title">
             <span class="episode-card-label" id="version-picker-label">CHOOSE A VERSION</span>
@@ -370,11 +381,11 @@
       <!-- Candy Checkout Overlay (T19): "Snacks for tonight?" step shown at
            rental time when Settings > Delivery > Candy Delivery is on and the
            candy rack has rows. Never appears when the setting is off. -->
-      <div id="candy-checkout-overlay">
+      <div id="candy-checkout-overlay" role="dialog" aria-modal="true" aria-labelledby="candy-checkout-title">
         <div class="candy-card crt-panel">
           <div class="crt-panel-title">
             <span class="episode-card-label">CHECKOUT</span>
-            <h2 class="candy-title">SNACKS FOR TONIGHT?</h2>
+            <h2 class="candy-title" id="candy-checkout-title">SNACKS FOR TONIGHT?</h2>
           </div>
           <p class="candy-desc">Pick some candy from the rack by the register — confirming hands the order to DoorDash so it's here before the movie is.</p>
           <div class="candy-list" id="candy-list-container">

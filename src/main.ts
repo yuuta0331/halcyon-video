@@ -1,14 +1,18 @@
+import { escapeHtml } from './escape-html';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { measureDisplayHz } from './display-hz';
 import { installDebugLog, debugLogPath } from './debug-log';
 import { bootMark, installBootDiagnostics } from './perf/boot-diagnostics';
+import { readResourceFlags } from './perf/resource-profile';
 import { installXrEmulatorIfRequested } from './dev/install-xr-emu';
+import { installJp4aTestConsole } from './xr/jp4a-test-console';
 
 // Before anything else that might fail: a packaged build has no devtools and
 // no stdout, so without this every console line is written to nowhere.
 installDebugLog();
 installBootDiagnostics();
+installJp4aTestConsole();
 bootMark('appStart');
 
 // Sample the compositor's real refresh rate while the boot overlay is up, so
@@ -72,10 +76,10 @@ import {
   maybeOpenSetupTerminal,
   logOutToOpeningDay,
 } from './boot-flow';
-import { setupTerminalInput } from './store-setup-flow';
+import { replaceSetupText, setupNeedsAddress, setupTerminalInput } from './store-setup-flow';
 import { registerLibraryToggles } from './library-settings';
 import { getActiveTheme, applyThemeCssVars, THEMES, resolveThemeId } from './themes';
-import { runDeviceGate } from './device-gate';
+import { detectGateReason, runDeviceGate } from './device-gate';
 import {
   activeMediaCutoff,
   filterLibrariesByCutoff,
@@ -95,7 +99,6 @@ import { InputManager } from './input';
 import type { InputCallbacks } from './input';
 import { refreshHoldHints, setHoldCheckoutProgress, setHoldDismissProgress } from './hold-hints';
 import { setupRemotePlay, isRemoteInstance, isRemotelyDriven } from './remote-play';
-import { enableFpsMeter, FPS_METER_KEY } from './fps-meter';
 import { VideoPlayer } from './video-player';
 // initCaseMedium and refreshPosterCrop are dynamically imported to avoid loading Three.js on boot in 2.5D mode.
 import {
@@ -106,6 +109,7 @@ import {
   visibleGroups,
   getSetting,
   setSetting,
+  commitSetting,
   getSettingDef,
   nextCycleValue,
   currentValueLabel,
@@ -126,6 +130,13 @@ import {
 } from './counter-terminal-flow';
 import { buildControlsHelpPanel, HELP_ROW_PREFIX } from './controls-help';
 import { syncXrEntryLabels, toggleXrSession, wireXrEntry } from './xr/boot';
+import { activateVrEntry, initVrEntry, refreshVrEntry } from './ui/vr-entry';
+import { initBootProgress, updateBootProgress } from './ui/boot-progress';
+import { initBackdropBack, initLocaleOffer, initStoreControls } from './ui/store-controls';
+import { initPointerMode } from './ui/pointer-mode';
+import { isHeadsetBrowser } from './ui/vr-entry-state';
+import { initTerminalEntry, isTerminalEntryTarget, refreshTerminalEntry } from './ui/terminal-entry';
+import { bindJp4aConsoleStoreScene, notifyJp4aConsoleEntry } from './xr/jp4a-console-entry';
 import type { CandyRow } from './fixtures/period-fixtures';
 import { getCandyDeliveryAdapter } from './candy-delivery';
 import { isDemoMode } from './demo-mode';
@@ -205,6 +216,12 @@ function refreshStoreCatalog() {
 // history or a Jellyseerr integration (real or synthetic).
 let staffPicks: StaffPicks = EMPTY_STAFF_PICKS;
 let storeScene: StoreScene | null = null;
+bindJp4aConsoleStoreScene(() => storeScene);
+function setStoreScene(next: StoreScene | null): void {
+  storeScene = next;
+  notifyJp4aConsoleEntry();
+  refreshVrEntry();
+}
 let videoPlayer: VideoPlayer | null = null;
 // WebGL context died during playback; reload when the player closes (issue #70).
 let pendingContextLostReload = false;
@@ -235,7 +252,7 @@ async function loadDiscoveryMovies(): Promise<void> {
   // Demo: no Jellyseerr server, but the shelved suggestions and the clerk's
   // "want me to order it?" dialog should still be showcased.
   if (isDemoMode) {
-    discoveryMovies = buildDemoDiscovery(24);
+    discoveryMovies = readResourceFlags().multibank ? [] : buildDemoDiscovery(24);
     return;
   }
   const TIMEOUT_MS = 15_000;
@@ -776,6 +793,7 @@ let browseHudName: string | null = null;
 
 function updateBrowseHUDVisibility() {
   refreshHoldCheckoutHint(); // piggyback on the same 200ms poll (cheap when unchanged)
+  refreshTerminalEntry();
   const locator = document.getElementById('browse-locator');
   const hint = document.getElementById('browse-hint');
   if (!storeScene || !locator || !hint) return;
@@ -957,7 +975,7 @@ function generateSettingsDrawer() {
     titleEl.textContent =
       settingsPage === 'Service' ? t('settings.serviceTitle')
         : settingsPage === 'Controls' ? t('settings.controlsHelp')
-          : settingsSubpage ? settingsSubpage.toUpperCase()
+          : settingsSubpage ? subpageLabel(settingsSubpage).toUpperCase()
             : settingsPage ? groupLabel(settingsPage).toUpperCase()
               : t('settings.title');
   }
@@ -972,10 +990,10 @@ function generateSettingsDrawer() {
     if (hint) row.dataset.hint = hint;
     row.innerHTML = `
       <span class="settings-row-main">
-        <span class="settings-row-label">${label}</span>
+        <span class="settings-row-label">${escapeHtml(label)}</span>
       </span>
       <span class="settings-row-leader" aria-hidden="true"></span>
-      <span class="settings-row-value"${valueId ? ` id="${valueId}"` : ''}>${value}</span>
+      <span class="settings-row-value"${valueId ? ` id="${valueId}"` : ''}>${escapeHtml(value)}</span>
     `;
     // W3 option thumbnails: rows for visual settings show a pre-grabbed
     // snapshot of the CURRENT value beside the value label (lazy-loaded;
@@ -1006,7 +1024,7 @@ function generateSettingsDrawer() {
     const main = document.createElement('span');
     main.className = 'settings-row-main';
     main.innerHTML = `
-      <span class="settings-row-label">${def.label}</span>
+      <span class="settings-row-label">${escapeHtml(def.label)}</span>
     `;
     const input = document.createElement('input');
     input.type = def.kind === 'secret' ? 'password' : 'text';
@@ -1017,7 +1035,7 @@ function generateSettingsDrawer() {
     // jellyfin_password is never persisted, so its input always starts blank.
     let committed = getSetting<string>(def.key) || '';
     input.value = committed;
-    input.placeholder = def.kind === 'secret' ? '••••••••' : '(not set)';
+    input.placeholder = def.kind === 'secret' ? '••••••••' : t('value.notSet');
     input.addEventListener('change', () => {
       committed = input.value.trim();
       input.value = committed;
@@ -1173,7 +1191,7 @@ function generateSettingsDrawer() {
     // Property assignment (not addEventListener): the drawer regenerates on
     // every page change and the fixed close button must not stack listeners.
     const closeIndex = settingsRowKeys.length - 1;
-    closeBtn.dataset.hint = 'Save your choices and return to the store.';
+    closeBtn.dataset.hint = t('settings.closeHint');
     closeBtn.onclick = () => closeSettingsDrawer();
     closeBtn.onpointerenter = () => setSettingsSelection(closeIndex);
   }
@@ -1421,18 +1439,18 @@ function activateSetting(key: string, dir: number) {
   const def = allSettings().find((d) => d.key === key);
   if (!def) return;
 
+  let nextValue: unknown;
   if (def.kind === 'toggle') {
-    setSetting(key, !getSetting<boolean>(key));
+    nextValue = !getSetting<boolean>(key);
   } else if (def.kind === 'cycle') {
     // nextCycleValue wraps forward; for a backward step, walk to the entry
     // before the current one.
     if (dir < 0 && def.values && def.values.length > 0) {
       const cur = String(getSetting(key));
       const i = def.values.findIndex((v) => v.id === cur);
-      const prev = def.values[(i - 1 + def.values.length) % def.values.length];
-      setSetting(key, prev.id);
+      nextValue = def.values[(i - 1 + def.values.length) % def.values.length].id;
     } else {
-      setSetting(key, nextCycleValue(key));
+      nextValue = nextCycleValue(key);
     }
   } else {
     // text/secret: activation just moves focus into the row's input; the
@@ -1441,17 +1459,17 @@ function activateSetting(key: string, dir: number) {
     return;
   }
 
+  const result = commitSetting(key, nextValue, {
+    scene: storeScene,
+    allowReload: true,
+    allowRebuild: true,
+  });
+
   if (key === 'bb_theme') {
     applyThemeCssVars(getActiveTheme());
   }
 
-  // Route the change by apply mode.
-  if (def.applyMode === 'live' && def.apply && storeScene) {
-    def.apply(getSetting(def.key), storeScene);
-    // Render-on-demand (issue #24): a live settings tweak changes the picture but
-    // doesn't move the camera, so wake the throttled renderer explicitly.
-    storeScene.requestRender();
-  } else if (def.applyMode === 'rebuild-scene') {
+  if (result.needsRebuild) {
     settingsPendingRebuild = true;
     // Arrangement changes must be marked as an explicit user choice, or the
     // next boot resets bb_arrangement to herringbone (see initializeStoreScene).
@@ -1461,14 +1479,9 @@ function activateSetting(key: string, dir: number) {
     // GAMES ONLY changes it the most of all — it swaps a 192-case budgeted
     // slice for the entire Romm library (and back) — so it refetches too.
     if (key.startsWith('bb_platform_') || key === 'bb_games_only') settingsPendingGameRefetch = true;
-  } else if (def.applyMode === 'reload') {
+  } else if (result.needsReload) {
     settingsPendingReload = true;
   }
-
-  // The FPS overlay is scene-independent (a DOM box fed by the perf tracer), so
-  // apply it even when the live branch above bailed for want of a StoreScene —
-  // i.e. from the drawer in 2.5D mode. enableFpsMeter is idempotent.
-  if (key === FPS_METER_KEY) enableFpsMeter(getSetting<boolean>(key));
 
   // Toggling the games master switch changes which rows exist on this page
   // (platform toggles and Romm fields are gated on it via visibleWhen), so
@@ -1480,12 +1493,7 @@ function activateSetting(key: string, dir: number) {
     setSettingsSelection(Math.max(0, settingsRowKeys.indexOf(key)));
   }
 
-  // Post-commit hook (e.g. changing Store Theme detaches era-follow so the
-  // pick can stick). Runs BEFORE the value/hint refresh below so both render
-  // the post-hook truth — the theme row must lose its "(AUTO)" the moment the
-  // follow detaches, not on the next drawer open.
-  const note = def.onChange?.(getSetting(key));
-  if (typeof note === 'string') logToConsole(`[System] ${note}`, 'system');
+  if (typeof result.onChangeMessage === 'string') logToConsole(`[System] ${result.onChangeMessage}`, 'system');
   if (typeof def.hint === 'function') {
     const row = document.getElementById(`setting-row-${key}`);
     if (row) row.dataset.hint = def.hint();
@@ -1864,7 +1872,7 @@ function chooseVersionPickerSelection() {
  * Arrow-driven list choice on the version-picker overlay: resolves the picked
  * row index, or null on cancel (Back). Fully remote-drivable — Up/Down/OK/Back.
  */
-function openListPicker(title: string, rows: { code: string; name: string }[], label = 'CHOOSE A VERSION'): Promise<number | null> {
+function openListPicker(title: string, rows: { code: string; name: string }[], label = t('version.choose')): Promise<number | null> {
   // A picker somehow already up (double-tapped play): settle the old promise
   // as cancelled before the state is reused.
   closeVersionPicker(null);
@@ -2015,8 +2023,8 @@ function renderCandyCheckout() {
       item.className = 'candy-item' + (idx === candyCheckoutIndex ? ' focused' : '') + (checked ? ' checked' : '');
       item.innerHTML = `
         <span class="candy-item-check"></span>
-        <span class="candy-item-name">${row.name}</span>
-        <span class="candy-item-size">${row.size}</span>
+        <span class="candy-item-name">${escapeHtml(row.name)}</span>
+        <span class="candy-item-size">${escapeHtml(row.size)}</span>
       `;
       item.addEventListener('click', () => {
         candyCheckoutIndex = idx;
@@ -2114,6 +2122,8 @@ async function openSearch() {
   searchResultIndex = 0;
   storeScene?.enterSearchMode(); // camera glides in behind the counter to the monitor
   updateSearchTerminal();
+  // Next task, not now: the '/' that opened this would be typed into the field.
+  window.setTimeout(refreshTerminalEntry);
   logToConsole('[Search] Search terminal opened.', 'system');
 }
 
@@ -2127,6 +2137,7 @@ async function closeSearch() {
   }
 
   ui.isSearchOpen = false;
+  refreshTerminalEntry(); // gives the arrow keys back to the store at once
   storeScene?.exitSearchMode(); // camera returns to where the player was, desk CRT goes idle
   logToConsole('[Search] Search terminal closed.', 'system');
 }
@@ -2192,11 +2203,17 @@ function updateSearchResults() {
 // registered on the capture phase so it runs (and stops propagation) before
 // InputManager's own bubble-phase listener ever sees the event -- the same
 // job the old focused <input> did implicitly (InputManager already ignores
-// keydowns while an <input>/<textarea>/<select> is focused; there's no DOM
-// input anymore, so this listener is what stands in for that).
+// keydowns while an <input>/<textarea>/<select> is focused). Typing in the
+// real text field over the CRT (src/ui/terminal-entry.ts) is let through; only
+// its navigation keys are handled here.
 function handleSearchKeydown(e: KeyboardEvent) {
   if (!ui.isSearchOpen) return;
   if (getSetting<string>('bb_render_mode') === 'flat') return;
+  if (isTerminalEntryTarget(e)
+    && (e.isComposing || !['Escape', 'Enter', 'ArrowUp', 'ArrowDown'].includes(e.key))) return;
+  // The on-screen controls keep their own Enter/Space and Tab.
+  if ((e.target as HTMLElement | null)?.closest?.('#store-controls, #vr-entry')
+    && ['Enter', ' ', 'Tab'].includes(e.key)) return;
   e.preventDefault();
   e.stopPropagation();
 
@@ -2351,7 +2368,7 @@ async function initializeStoreScene(preservePosterCache = false) {
     // flat boot where no scene was ever built.
     if (storeScene) {
       storeScene.destroy(true);
-      storeScene = null;
+      setStoreScene(null);
     }
     const canvasContainer = document.getElementById('canvas-container') as HTMLDivElement;
     if (canvasContainer) {
@@ -2399,7 +2416,7 @@ async function initializeStoreScene(preservePosterCache = false) {
   }
   if (storeScene) {
     storeScene.destroy(preservePosterCache);
-    storeScene = null;
+    setStoreScene(null);
   }
 
   // The shelf arrangement defaults to herringbone and only sticks when the user
@@ -2464,17 +2481,25 @@ async function initializeStoreScene(preservePosterCache = false) {
     const scene = new StoreScene(canvasContainer, storeLibraries, logToConsole, jfUrl, jfToken, storeComingSoon, storeDiscovery, storeGameMovies, staffPicks);
     bootMark('storeSceneConstructEnd');
     armQualityBackstop();
-    scene.onXrSessionChange = (presenting) => syncXrEntryLabels(presenting);
+    scene.onXrSessionChange = (presenting) => {
+      syncXrEntryLabels(presenting);
+      // Again next task: when the headset ends the session, three still says
+      // "presenting" while this runs.
+      refreshVrEntry();
+      window.setTimeout(refreshVrEntry);
+    };
     void wireXrEntry({
       isTauri,
       scene,
       getVideo: () => videoPlayer?.videoElement ?? null,
       onPowerButtonsNeedXr: offerXrPowerButton,
       log: logToConsole,
+      onXrSupport: notifyJp4aConsoleEntry,
     });
 
     let lastLoggedPct = -1;
     scene.onTextureLoadProgress = (loaded, total) => {
+      updateBootProgress();
       if (total === 0) return;
       const pct = Math.floor((loaded / total) * 100);
       if (pct !== lastLoggedPct && (pct % 10 === 0 || loaded === total)) {
@@ -2654,7 +2679,7 @@ async function initializeStoreScene(preservePosterCache = false) {
     scene.texturesReadyPromise.then(() => {
       bootMark('criticalTextureReady');
       bootMark('storeInteractive');
-      storeScene = scene;
+      setStoreScene(scene);
       (window as any).storeScene = storeScene;
       (window as any).librariesList = storeLibraries;
       // Which overlay owns the keyboard, as the app itself sees it. Several
@@ -2790,7 +2815,7 @@ async function executePowerMenuAction(btnId: string) {
     case 'btn-enter-vr':
       closePowerMenu();
       counterTerminalClose();
-      await toggleXrSession(storeScene);
+      await activateVrEntry(); // same path and same visible outcome as the HUD button
       return;
 
     case 'btn-flat-mode':
@@ -2982,7 +3007,7 @@ function expireSession(reason: string) {
 
   if (storeScene) {
     storeScene.destroy();
-    storeScene = null;
+    setStoreScene(null);
   }
   if (aisleIndicatorInterval !== null) {
     clearInterval(aisleIndicatorInterval);
@@ -3526,7 +3551,15 @@ async function playExternally(path: string) {
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
+  // Built-in IWER must be able to inject navigator.xr before anything queries
+  // it. The very next thing after that is the shared immersive-vr support
+  // probe: it must not wait on login, catalog, fonts, quality calibration,
+  // StoreScene construction or texture readiness. It is soft-bounded, so a
+  // runtime that never answers isSessionSupported() cannot stall the app.
   await installXrEmulatorIfRequested();
+  const { ensureXrSupportProbe, xrSupportSnapshot } = await import('./xr/xr-support-probe');
+  void ensureXrSupportProbe({ isTauri });
+  (window as unknown as { __xrSupportProbe?: unknown }).__xrSupportProbe = () => xrSupportSnapshot();
   const { xrBareRequested, startBareXr } = await import('./xr/bare');
   if (xrBareRequested()) {
     try {
@@ -3558,6 +3591,34 @@ async function main() {
     return;
   }
   applyDocumentChrome();
+  // Before login and the scene: the Enter VR button belongs on the boot screen
+  // too, and these fields' key listener must precede the setup terminal's.
+  initVrEntry({
+    scene: () => storeScene,
+    isFlatMode: () => getSetting<string>('bb_render_mode') === 'flat',
+    toggle: () => toggleXrSession(storeScene),
+    openStore3d: () => switchRenderMode('3d'),
+  });
+  initBootProgress({
+    hasSavedSession: !isDemoMode && !!localStorage.getItem('jellyfin_token'),
+    onPaint: refreshVrEntry,
+  });
+  initLocaleOffer();
+  initTerminalEntry({
+    isSearchOpen: () => ui.isSearchOpen && getSetting<string>('bb_render_mode') !== 'flat',
+    isSetupOpen: () => ui.isSetupOpen,
+    getSearch: () => searchQuery,
+    setSearch: (query) => {
+      searchQuery = query;
+      retailAudio.playKeyClick();
+      updateSearchResults();
+    },
+    confirmSearch: () => { void confirmSearchSelection(); },
+    setupInput: setupTerminalInput,
+    setupType: replaceSetupText,
+    setupNeedsAddress,
+    pageProtocol: location.protocol,
+  });
   // Also installs window.__fpsMeter and raises the FPS overlay if bb_fps_meter
   // (or ?fps=1) says so — see the tail of registerCoreSettings.
   registerCoreSettings();
@@ -3587,7 +3648,7 @@ async function main() {
     teardownScene: () => {
       if (storeScene) {
         storeScene.destroy();
-        storeScene = null;
+        setStoreScene(null);
       }
       if (aisleIndicatorInterval !== null) {
         clearInterval(aisleIndicatorInterval);
@@ -4047,6 +4108,17 @@ async function main() {
   };
 
   new InputManager(inputCallbacks);
+  // For everyone without a remote (headset browser, tablet, mouse).
+  initPointerMode();
+  initStoreControls({
+    menu: () => inputCallbacks.onPower(),
+    search: () => inputCallbacks.onSearch(),
+    help: () => {
+      if (ui.isPowerMenuOpen) closePowerMenu();
+      if (shortcutsAllowed()) openSettingsDrawer('Controls');
+    },
+  });
+  initBackdropBack(() => inputCallbacks.onBack());
 
   // Remote Play: stream the store to /remote.html viewers when the option is
   // on (Connection settings, or ?remote=1). The getter tracks storeScene
@@ -4189,9 +4261,6 @@ async function main() {
     const idx = powerButtons.indexOf('btn-enter-vr');
     if (idx >= 0) setPowerMenuSelection(idx);
   });
-  document.getElementById('xr-enter-btn')?.addEventListener('click', () => {
-    void toggleXrSession(storeScene);
-  });
 
   // Setup hover listeners for exit confirmation buttons
   exitButtons.forEach((id, idx) => {
@@ -4228,7 +4297,12 @@ async function main() {
   // before the boot call below, so the chosen mode is already settled and the
   // store builds it first time — no 3D scene raised only to be torn down.
   // Resolves immediately on hardware that's fine, which is every kiosk.
-  await runDeviceGate();
+  // A headset browser looks like a small tablet to the gate, which would steer
+  // it to 2.5D, the one mode without VR. If VR works here, 3D is what it wants.
+  // Headsets only: a phone can claim VR support too (Cardboard).
+  if (detectGateReason() !== 'touch-primary' || !isHeadsetBrowser(navigator.userAgent) || (await ensureXrSupportProbe({ isTauri })).state !== 'SUPPORTED') {
+    await runDeviceGate();
+  }
 
   // Check saved credentials and try connection in background (demo mode
   // skips the credential gate entirely and never shows the login overlay).
@@ -4251,4 +4325,3 @@ if (document.readyState === 'loading') {
   switchMember,
   switchRenderMode,
 };
-

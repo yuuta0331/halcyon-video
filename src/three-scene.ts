@@ -131,8 +131,8 @@ import { constructStage, resetConstructProfile } from './perf/construct-profile'
 import { bindStoreResourceProfile } from './perf/bind-store-profile';
 import { recordResourceSnapshot } from './xr/gpu-diagnostics';
 import { shouldPauseStoreRenderingOnOcclusion } from './xr/occlusion-policy';
-import { activeResourceProfile, type ResourceProfile } from './perf/resource-profile';
-import { bindStorePosterNotifies, markStoreReady } from './store-poster-notify';
+import { activeResourceProfile, wantsCanvasMsaa, type ResourceProfile } from './perf/resource-profile';
+import { bindStorePosterNotifies, markStoreReady, releaseStaticBatching } from './store-poster-notify';
 import { ShelfClasps, type ClaspTarget } from './fixtures/shelf-clasp';
 import { requestMovie } from './jellyseerr';
 import { displayHz, computeFpsCap } from './display-hz';
@@ -1820,14 +1820,14 @@ export class StoreScene {
     // Create camera
     this.camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
     this.camera.position.copy(this.currentCameraPos);
-    this.camera.layers.enable(1);
+    this.camera.layers.enable(1); this.camera.layers.enable(3);
     
     // Create renderer
-    // antialias: false — every frame goes through EffectComposer (an offscreen
+    // antialias off on desktop — every frame goes through EffectComposer (an offscreen
     // framebuffer), so canvas MSAA never reaches what's actually displayed; FXAA
     // in the composer does all the anti-aliasing. The MSAA canvas was pure wasted
-    // memory/bandwidth (see #27).
-    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance" });
+    // memory/bandwidth (see #27). A headset draws directly and does want it.
+    this.renderer = new THREE.WebGLRenderer({ antialias: wantsCanvasMsaa(), alpha: false, powerPreference: "high-performance" });
     this.renderer.setSize(width, height);
     if (import.meta.env.DEV) this.renderer.debug.checkShaderErrors = true;
     // Hitch tracer: per-frame renderer.info deltas always; raw-GL upload/compile
@@ -2721,7 +2721,7 @@ export class StoreScene {
 
     // Near-zero camera headlight: just a legibility floor for dark-side box titles.
     // A camera-aligned light flattens whatever it touches, so it stays tiny.
-    this.headlight = new THREE.DirectionalLight('#fff5e6', 0.05);
+    this.headlight = new THREE.DirectionalLight('#fff5e6', 0.05); this.headlight.visible = this.resourceProfile.shadows;
     this.headlight.castShadow = false;
     this.scene.add(this.headlight);
     this.scene.add(this.headlight.target);
@@ -5878,7 +5878,7 @@ export class StoreScene {
 
   // Clean up WebGL resources
   public destroy(preservePosterCache = false) {
-    this.isRendering = false;
+    this.isRendering = false; releaseStaticBatching();
     this.xr?.dispose();
     this.xr = null;
     this.renderer.setAnimationLoop(null);
@@ -6188,7 +6188,7 @@ export class StoreScene {
   public toggleWalkAround() { return walk.toggleWalkAround(this); }
 
   public probeXr() { return xrBind.probeXr(this); }
-  public enterXr() { return xrBind.enterXr(this); }
+  public enterXr(opts?: { allowUnverifiedSupport?: boolean }) { return xrBind.enterXr(this, opts); }
   public exitXr() { return xrBind.exitXr(this); }
 
   private restoreDesktopAnimationLoop() {

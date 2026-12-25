@@ -34,6 +34,12 @@ fn play_video(path: String) -> Result<String, String> {
         println!("[Video] Request to play: {}", redact_url(&path));
     }
 
+    // The path is whatever the media server says it is, and both players read a
+    // leading dash as an option rather than a file.
+    if path.starts_with('-') {
+        return Err("Refusing to play a path that starts with '-'.".to_string());
+    }
+
     let play_path = if path.starts_with("http://") || path.starts_with("https://") {
         if let Ok(url) = url::Url::parse(&path) {
             let has_credentials = url.query_pairs().any(|(k, _)| {

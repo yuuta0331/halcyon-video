@@ -6,6 +6,8 @@
 // how the outside looks and how the room is lit by it lives here, so a
 // different time-of-day system or sky can be swapped in without touching the
 // scene core.
+import { leanRoomLight } from './perf/lean-lighting';
+import { usesCheapResourceGraph } from './perf/resource-profile';
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { assetUrl } from './asset-url';
@@ -327,6 +329,13 @@ export class OutdoorLightingRig {
       hemisphereIntensity = 0.3;
       fogColor = '#c9a183';
       envIntensity = DAY_ENV_DISPLAY_GAIN; // same quality-compensated ambient lift as 'day'
+    }
+
+    // No shadow maps, no baked room: see perf/lean-lighting.ts.
+    if (usesCheapResourceGraph()) {
+      ({ sunIntensity, hemisphereSky, hemisphereGround, hemisphereIntensity, envIntensity } =
+        leanRoomLight(this.outsideMode));
+      scene.environmentIntensity = envIntensity;
     }
 
     this.envDisplayIntensity = envIntensity;

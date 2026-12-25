@@ -22,7 +22,7 @@ substituted in, imports the graphical-session environment, and runs
 ## What it runs
 
 By default the service launches `./launch.sh` — the project's documented
-runtime: it starts the Vite dev server and opens Brave in `--app` fullscreen
+runtime: it builds the app, serves it with `npm run serve` and opens Brave in `--app` fullscreen
 kiosk mode. To run the **compiled Tauri binary** instead:
 
 ```bash

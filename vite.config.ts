@@ -11,11 +11,36 @@ import * as os from "node:os";
 import { spawn, execFileSync } from "node:child_process";
 // @ts-expect-error see above
 import * as net from "node:net";
+// @ts-expect-error see above
+import { createHash } from "node:crypto";
+// @ts-expect-error see above
+import { Readable } from "node:stream";
+// @ts-expect-error see above
+import { pipeline } from "node:stream/promises";
+import {
+  checkProxyTarget,
+  inlineScripts,
+  isCrossSiteRequest,
+  isPrivilegedPath,
+  mayForwardCredentials,
+  securityHeaders,
+  staticCacheControl,
+} from "./src/server/request-guard.ts";
 // @ts-expect-error plain-js module, no declarations (see header note)
 import { remotePlayPlugin } from "./tools/remote-play-server.mjs";
+// @ts-expect-error plain-js module, no declarations (see header note)
+import { readGitHead, resolveHalcyonBuildIdentity } from "./tools/halcyon-build-identity.mjs";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
+
+// Source HEAD is the PR/worktree commit. GitHub pull_request GITHUB_SHA is the
+// merge ref and is exposed separately as the tested/checkout SHA.
+const injectedIdentity = resolveHalcyonBuildIdentity(
+  // @ts-expect-error process is a nodejs global
+  process.env,
+  readGitHead(execFileSync, import.meta.dirname),
+);
 
 // ─── Which Host headers this server answers to ────────────────────────────────
 //
@@ -94,8 +119,35 @@ const configuredHosts: string[] = (process.env.HALCYON_ALLOWED_HOSTS ?? "")
 const allowedHosts: string[] | true = configuredHosts.includes("all")
   ? true
   : [...ownHostNames(), ...configuredHosts];
+
+// Optional narrowing of /dev-proxy to the integrations actually in use, same
+// syntax as HALCYON_ALLOWED_HOSTS (an entry may also carry a port). Unset, the
+// proxy reaches any http(s) host, as it always has.
+// @ts-expect-error process is a nodejs global
+const proxyAllowedHosts: string[] = (process.env.HALCYON_PROXY_ALLOWED_HOSTS ?? "")
+  .split(",")
+  .map((h: string) => h.trim())
+  .filter(Boolean);
+
+// Hashes of the inline scripts in the built pages, for the preview server's
+// script-src. HALCYON_CSP=off leaves the directive out, for a reverse proxy that
+// injects scripts of its own.
+function builtScriptHashes(distDir: string): string[] | undefined {
+  // @ts-expect-error process is a nodejs global
+  if (process.env.HALCYON_CSP === "off" || !fs.existsSync(distDir)) return undefined;
+  const hashes = new Set<string>();
+  for (const name of fs.readdirSync(distDir)) {
+    if (!name.endsWith(".html")) continue;
+    for (const body of inlineScripts(fs.readFileSync(path.join(distDir, name), "utf8"))) {
+      hashes.add(`sha256-${createHash("sha256").update(body).digest("base64")}`);
+    }
+  }
+  return [...hashes];
+}
+
 // @ts-expect-error import.meta.dirname is a nodejs (>=21.2) global
 const feedbackDir = path.join(import.meta.dirname, "feedback");
+const MAX_PLAY_BODY_BYTES = 64 * 1024; // a path and three short strings
 const MAX_FEEDBACK_BODY_BYTES = 20 * 1024 * 1024; // ~20MB: a full-res PNG dataURL + note text
 
 // Existing zero-padded numeric ids directly under `dir` (e.g. "007"), or [].
@@ -337,8 +389,13 @@ function mpvPlayerPlugin() {
     if (req.method !== "POST") return json(405, { error: "method" });
 
     const chunks: any[] = [];
-    req.on("data", (c: any) => chunks.push(c));
+    let total = 0;
+    req.on("data", (c: any) => {
+      total += c.length;
+      if (total <= MAX_PLAY_BODY_BYTES) chunks.push(c);
+    });
     req.on("end", () => {
+      if (total > MAX_PLAY_BODY_BYTES) return json(413, { error: "too large" });
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         const file = path.resolve(String(body.path ?? ""));
@@ -380,35 +437,97 @@ function mpvPlayerPlugin() {
 // this via its Rust-side proxies). The client sends the real URL in an
 // X-Proxy-Target header; being a custom header, any cross-origin use needs a
 // preflight, which this middleware never approves — other sites can't use it
-// as an open proxy.
+// as an open proxy. Anything else that can reach this port still can, though,
+// which is what HALCYON_PROXY_ALLOWED_HOSTS is for.
+const PROXY_MAX_BODY_BYTES = 1024 * 1024; // the only body sent is one small JSON POST
+const PROXY_MAX_REDIRECTS = 5;
+// Just past the longest wait a client asks for (romm.ts FULL_LIBRARY_TIMEOUT_MS).
+const PROXY_TIMEOUT_MS = 190_000;
+
 function integrationProxyPlugin() {
   async function handler(req: any, res: any, next: any) {
     if (!req.url.startsWith("/dev-proxy")) return next();
+    // Every target shares the one URL, so a stored reply would answer for all.
+    res.setHeader("Cache-Control", "no-store");
     const json = (code: number, obj: any) => {
       res.statusCode = code;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(obj));
     };
-    const target = String(req.headers["x-proxy-target"] || "");
-    if (!/^https?:\/\//.test(target)) return json(400, { error: "bad or missing X-Proxy-Target" });
+    let method = String(req.method || "GET");
+    if (!["GET", "HEAD", "POST"].includes(method)) return json(405, { error: "method" });
+    const target = checkProxyTarget(String(req.headers["x-proxy-target"] || ""), proxyAllowedHosts);
+    if (!target.ok) return json(target.status, { error: target.reason });
+
+    // When the browser gives up (its own timeout, a closed tab, a reload) stop
+    // asking the integration too: a whole-library Romm query left running keeps
+    // that server busy for a reply nobody will read.
+    const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, PROXY_TIMEOUT_MS);
+    res.on("close", () => {
+      clearTimeout(timer);
+      if (!res.writableFinished) abort.abort();
+    });
+
     try {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c);
+      const chunks: any[] = [];
+      let total = 0;
+      const tooLarge = Number(req.headers["content-length"]) > PROXY_MAX_BODY_BYTES;
+      if (!tooLarge) {
+        for await (const c of req) {
+          total += c.length;
+          if (total > PROXY_MAX_BODY_BYTES) break; // tears the connection down
+          chunks.push(c);
+        }
+      }
+      if (tooLarge || total > PROXY_MAX_BODY_BYTES) {
+        res.setHeader("Connection", "close");
+        return json(413, { error: "too large" });
+      }
+      let body = chunks.length && method === "POST" ? Buffer.concat(chunks) : undefined;
       const headers: Record<string, string> = {};
       for (const h of ["x-api-key", "authorization", "content-type"]) {
         if (req.headers[h]) headers[h] = String(req.headers[h]);
       }
-      const method = String(req.method || "GET");
-      const r = await fetch(target, {
-        method,
-        headers,
-        body: chunks.length && method !== "GET" && method !== "HEAD" ? Buffer.concat(chunks) : undefined,
-      });
+
+      // Redirects are followed by hand so each hop is re-checked and an API key
+      // never leaves the service it belongs to (see mayForwardCredentials).
+      let url: URL = target.url;
+      let r: Response;
+      for (let hop = 0; ; hop++) {
+        r = await fetch(url, { method, headers, body, redirect: "manual", signal: abort.signal });
+        const location = r.headers.get("location");
+        if (![301, 302, 303, 307, 308].includes(r.status) || !location) break;
+        await r.body?.cancel();
+        if (hop >= PROXY_MAX_REDIRECTS) return json(502, { error: "too many redirects" });
+        const to = checkProxyTarget(new URL(location, url).href, proxyAllowedHosts);
+        if (!to.ok) return json(to.status, { error: to.reason });
+        if (!mayForwardCredentials(url, to.url)) {
+          delete headers["x-api-key"];
+          delete headers["authorization"];
+        }
+        if (method === "POST" && r.status <= 303) {
+          method = "GET";
+          body = undefined;
+          delete headers["content-type"];
+        }
+        url = to.url;
+      }
+
       res.statusCode = r.status;
       res.setHeader("Content-Type", r.headers.get("content-type") || "application/json");
-      res.end(Buffer.from(await r.arrayBuffer()));
+      if (!r.body) return res.end();
+      // Streamed, not buffered: a full Romm platform listing runs to many
+      // megabytes and several arrive at once.
+      await pipeline(Readable.fromWeb(r.body as any), res);
     } catch (err) {
-      json(502, { error: String(err) });
+      if (res.destroyed) return; // the browser left first
+      if (res.headersSent) return res.destroy();
+      json(timedOut ? 504 : 502, { error: timedOut ? "upstream timed out" : String(err) });
     }
   }
   return {
@@ -446,6 +565,35 @@ function isHostAllowed(allowedHosts: string[] | true, hostHeader: unknown): bool
   );
 }
 
+/**
+ * vite preview marks everything `no-cache`, so each visit costs one conditional
+ * request per file, and a headset on Wi-Fi feels all of them. Decide on the way
+ * out instead, once the status and type are known: sirv and vite's compression
+ * layer both end in writeHead, the one with a headers argument and the other
+ * having already set them.
+ */
+function applyStaticCaching(req: any, res: any): void {
+  if (req.method !== "GET" && req.method !== "HEAD") return;
+  const url = String(req.url ?? "");
+  if (isPrivilegedPath(url)) return;
+  const writeHead = res.writeHead;
+  res.writeHead = function (status: number, ...rest: any[]) {
+    const headers = rest.find((a) => a && typeof a === "object" && !Array.isArray(a));
+    const type = headers?.["Content-Type"] ?? res.getHeader("content-type") ?? "";
+    const value = staticCacheControl(url, status, String(type));
+    if (value) {
+      if (headers) {
+        delete headers["Cache-Control"];
+        delete headers["Vary"];
+      }
+      res.setHeader("Cache-Control", value);
+      const vary = String(res.getHeader("Vary") ?? "");
+      if (!/accept-encoding/i.test(vary)) res.setHeader("Vary", vary ? `${vary}, Accept-Encoding` : "Accept-Encoding");
+    }
+    return writeHead.call(this, status, ...rest);
+  };
+}
+
 // vite installs its own host check AFTER every plugin middleware — on both
 // servers, since the configureServer / configurePreviewServer hook loops run
 // first — so the endpoints above have always answered whatever the Host header
@@ -463,12 +611,41 @@ function isHostAllowed(allowedHosts: string[] | true, hostHeader: unknown): bool
 // container. Ours names the env var and echoes back the host that was refused.
 function hostGuardPlugin() {
   const attach = (isPreview: boolean) => (server: any) => {
+    // Sent on every response; see securityHeaders for what is left out and why.
+    const responseHeaders = securityHeaders({
+      // @ts-expect-error process is a nodejs global
+      frameAncestors: process.env.HALCYON_FRAME_ANCESTORS,
+      scriptHashes: isPreview
+        ? builtScriptHashes(path.resolve(server.config.root, server.config.build.outDir))
+        : undefined,
+    });
     server.middlewares.use((req: any, res: any, next: any) => {
       const opts = isPreview ? server.config.preview : server.config.server;
+      for (const [name, value] of Object.entries(responseHeaders)) res.setHeader(name, value);
+
       // Mirror vite: no check when it is disabled outright, or under https —
       // a rebinding attacker cannot present a valid cert for the name it takes.
-      if (opts.allowedHosts === true || opts.https) return next();
-      if (isHostAllowed(opts.allowedHosts ?? [], req.headers.host)) return next();
+      if (opts.allowedHosts === true || opts.https || isHostAllowed(opts.allowedHosts ?? [], req.headers.host)) {
+        // A trusted Host is not a trusted SENDER: any web page can post to a raw
+        // LAN IP. Skipped under "all", which is documented as switching the
+        // checks off.
+        const trusted = (name: string) =>
+          configuredHosts.some((h) => (h[0] === "." ? h.slice(1) === name || name.endsWith(h) : h === name));
+        if (
+          opts.allowedHosts !== true &&
+          isPrivilegedPath(String(req.url ?? "")) &&
+          isCrossSiteRequest(req.headers, trusted)
+        ) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({
+            error: "cross-site request refused; behind a proxy, add its public name to HALCYON_ALLOWED_HOSTS",
+          }));
+          return;
+        }
+        if (isPreview) applyStaticCaching(req, res);
+        return next();
+      }
 
       // Echoed into a text/plain body, so the only real concern is a header
       // stuffed with control characters or length.
@@ -497,6 +674,11 @@ function hostGuardPlugin() {
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
+  define: {
+    __HALCYON_BUILD_SHA__: JSON.stringify(injectedIdentity.sourceHeadSha),
+    __HALCYON_SOURCE_HEAD_SHA__: JSON.stringify(injectedIdentity.sourceHeadSha),
+    __HALCYON_TESTED_SHA__: JSON.stringify(injectedIdentity.testedSha),
+  },
   plugins: [
     // First: everything below it answers only to an allowed Host header.
     hostGuardPlugin(),
@@ -547,6 +729,19 @@ export default defineConfig(async () => ({
           port: 1421,
         }
       : undefined,
+    fs: {
+      // The dev server serves the whole checkout, dotfiles included, on 0.0.0.0.
+      // vite's own list (repeated here because setting it replaces it) covers
+      // .env but not the donated media-server token or people's screenshots.
+      deny: [
+        ".env", ".env.*", "*.{crt,pem}", "**/.git/**",
+        // @ts-expect-error process is a nodejs global
+        path.basename(process.env.REMOTE_PLAY_SEED || ".remote-play-seed.json"),
+        ".remote-play-seed.json*",
+        "**/feedback/[0-9]*/**",
+        "**/feedback/resolved/**",
+      ],
+    },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

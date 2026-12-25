@@ -135,7 +135,7 @@ export class JellyfinProvider implements MediaSourceProvider {
     if (ref.kind === 'avatar') {
       return buildUserAvatarUrl(server, ref.itemId, ref.tag);
     }
-    return buildItemImageUrl(server, session.accessToken, ref.itemId, ref.kind, ref.maxWidth);
+    return buildItemImageUrl(server, session.accessToken, ref.itemId, ref.kind, ref.maxWidth, { tag: ref.tag });
   }
 
   /**

@@ -65,7 +65,7 @@
      Canvas-drawn CRT twins live in src/crt-theme.ts — keep the two in sync. */
   --crt-gold: #ffcc00;
   --crt-text: #ffd24a;
-  --crt-dim: #a58414;
+  --crt-dim: #b8941a;
   --crt-black: #0a0700;
   --crt-ink: #000a1c;
 
@@ -83,6 +83,23 @@
   cursor: none !important;
   user-select: none;
   -webkit-user-drag: none;
+}
+
+/* …but not while somebody is using one (src/ui/pointer-mode.ts). */
+html.pointer-ui,
+html.pointer-ui * {
+  cursor: default !important;
+}
+html.pointer-ui :is(button, a, [role="button"], .episode-item, .genre-item, .settings-row, .browse-locator-arrow) {
+  cursor: pointer !important;
+}
+
+/* One focus ring everywhere: gold with a dark edge, so it reads on the bright
+   store and on the black CRT panels alike. */
+:focus-visible {
+  outline: 3px solid var(--bb-yellow) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(0, 10, 28, 0.9);
 }
 
 html, body {
@@ -150,33 +167,227 @@ html, body {
   padding: 40px;
 }
 
-#xr-enter-btn {
+/* ─── Enter VR ───────────────────────────────────────────────────────────────
+   Top right, clear of the control hint at the bottom. The button is always the
+   same size and place; the line under it says what it is waiting for or what
+   went wrong (src/ui/vr-entry.ts). */
+#vr-entry {
   position: absolute;
-  bottom: 28px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 16px;
+  right: 16px;
   z-index: 8;
+  width: min(300px, 44vw);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   pointer-events: auto;
-  min-width: 220px;
-  min-height: 56px;
-  padding: 12px 28px;
-  border: 2px solid #c9a227;
-  background: rgba(12, 18, 32, 0.92);
-  color: #f4efe4;
-  font-family: 'Outfit', 'BBCjk', sans-serif;
-  font-size: 22px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  cursor: pointer;
 }
+#vr-entry[hidden],
 #xr-enter-btn[hidden] {
   display: none;
 }
-#xr-enter-btn:hover,
-#xr-enter-btn:focus {
-  background: #1b2a4a;
-  color: #c9a227;
+/* The 2.5D store keeps its own menu button in that corner. */
+#app-container:has(.flat-store-root) #vr-entry {
+  top: auto;
+  bottom: 16px;
 }
+/* The boot screen covers everything; the button stays readable on top of it. */
+#app-container:has(#boot-overlay.visible) #vr-entry {
+  z-index: 100;
+}
+#xr-enter-btn {
+  min-height: 60px;
+  padding: 12px 20px;
+  border: 3px solid var(--bb-navy);
+  border-radius: 6px;
+  background: var(--bb-yellow);
+  color: var(--bb-navy);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  font-family: 'Outfit', 'BBCjk', sans-serif;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+#xr-enter-btn:hover {
+  background: #ffe066;
+}
+#xr-enter-btn[aria-disabled="true"] {
+  background: #2a3550;
+  color: #fff;
+  border-color: var(--bb-yellow);
+}
+#vr-entry-note {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(0, 10, 28, 0.88);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1.35;
+  text-align: center;
+}
+#vr-entry-note:empty {
+  display: none;
+}
+#vr-entry[data-tone="error"] #vr-entry-note {
+  background: #7a1010;
+}
+#vr-entry.nudge #vr-entry-note {
+  animation: vrEntryNudge 0.4s ease;
+}
+@keyframes vrEntryNudge {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  75% { transform: translateX(6px); }
+}
+
+/* ─── On-screen controls ─────────────────────────────────────────────────────
+   For a pointer without a remote (src/ui/store-controls.ts). Shown only while
+   <html> carries .pointer-ui; touch-first devices also get the remote. */
+#store-controls {
+  display: none;
+}
+html.pointer-ui #store-controls {
+  display: block;
+}
+/* Nothing to drive yet, a different UI, or a screen with its own buttons. */
+#app-container:has(#boot-overlay.visible) #store-controls,
+#app-container:has(#login-overlay.visible) #store-controls,
+#app-container:has(#settings-drawer-overlay.visible) #store-controls,
+#app-container:has(#power-menu-overlay.visible) #store-controls,
+#app-container:has(.flat-store-root) #store-controls {
+  display: none;
+}
+#store-toolbar {
+  position: absolute;
+  top: 50%;
+  left: 16px;
+  transform: translateY(-50%);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#store-toolbar button,
+#store-remote button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 56px;
+  min-height: 56px;
+  border: 2px solid var(--bb-yellow);
+  border-radius: 6px;
+  background: rgba(0, 10, 28, 0.88);
+  color: #fff;
+  font-family: var(--font-body);
+  font-size: 18px;
+  font-weight: 600;
+  touch-action: none; /* holding an arrow must not scroll or zoom the page */
+}
+#store-toolbar button {
+  justify-content: flex-start;
+  padding: 0 16px 0 14px;
+}
+#store-toolbar button:hover,
+#store-remote button:hover,
+#store-toolbar button[aria-pressed="true"] {
+  background: #10214a;
+  color: var(--bb-yellow);
+}
+#store-toolbar button:active,
+#store-remote button:active {
+  background: var(--bb-yellow);
+  color: var(--bb-navy);
+}
+#store-remote {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 26;
+  display: none;
+  grid-template: repeat(3, 60px) / repeat(3, 60px);
+  gap: 6px;
+}
+html.touch-ui #store-remote,
+#store-controls[data-remote="on"] #store-remote {
+  display: grid;
+}
+#store-controls[data-remote="off"] #store-remote {
+  display: none;
+}
+#sr-up { grid-area: 1 / 2; }
+#sr-left { grid-area: 2 / 1; }
+#sr-ok { grid-area: 2 / 2; }
+#sr-right { grid-area: 2 / 3; }
+#sr-down { grid-area: 3 / 2; }
+#store-remote #sr-ok {
+  background: var(--bb-yellow);
+  color: var(--bb-navy);
+  font-size: 20px;
+  font-weight: 700;
+}
+@media (max-height: 520px) {
+  #store-toolbar { gap: 4px; }
+  #store-toolbar button { min-height: 48px; }
+  #store-remote { grid-template: repeat(3, 48px) / repeat(3, 48px); }
+  #store-remote button { min-width: 48px; min-height: 48px; }
+}
+
+/* Text field for the counter CRT (src/ui/terminal-entry.ts) */
+#terminal-entry {
+  position: absolute;
+  bottom: 16px; /* under the CRT's last line, where its own errors appear */
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  width: min(560px, 52vw);
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 12px;
+  align-items: end;
+  border: 2px solid var(--crt-gold);
+  border-radius: 6px;
+  background: rgba(10, 7, 0, 0.94);
+  color: var(--crt-text);
+  font-size: 17px;
+}
+#terminal-entry[data-mode="login"] {
+  grid-template-columns: 1fr 1fr auto;
+}
+#terminal-entry label { grid-row: 1; }
+#terminal-entry input { grid-row: 2; min-width: 0; width: 100%; }
+#terminal-entry button { grid-row: 2; padding: 0 24px; }
+#terminal-entry .te-message { grid-column: 1 / -1; }
+#terminal-entry[hidden],
+#terminal-entry [hidden] {
+  display: none;
+}
+#terminal-entry input {
+  min-height: 52px;
+  padding: 0 14px;
+  border: 2px solid var(--crt-dim);
+  border-radius: 4px;
+  background: #000;
+  color: #fff;
+  font-family: var(--font-body);
+  font-size: 20px;
+  user-select: text;
+}
+#terminal-entry button {
+  min-height: 52px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--crt-gold);
+  color: var(--crt-ink);
+  font-family: var(--font-body);
+  font-size: 19px;
+  font-weight: 700;
+}
+#terminal-entry .te-message:empty { display: none; }
+#terminal-entry .te-message { color: #ffb4a8; line-height: 1.4; }
 
 /* ─── Floating Browse Locator ───────────────────────────────────────────────
    Current section/aisle name + left/right nav arrows, floating over the 3D
@@ -301,6 +512,7 @@ html, body {
   bottom: 28px;
   left: 50%;
   transform: translateX(-50%);
+  width: max-content;
   max-width: 90%;
   font-family: var(--font-title);
   /* 10-ft type floor (review §4.4): nothing user-facing under 22px @1080p. */
@@ -309,9 +521,10 @@ html, body {
   letter-spacing: 2px;
   text-transform: uppercase;
   text-align: center;
-  color: rgba(255, 255, 255, 0.6);
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
-  white-space: nowrap;
+  color: #fff;
+  padding: 6px 16px;
+  border-radius: 6px;
+  background: rgba(0, 10, 28, 0.72);
   z-index: 6;
   pointer-events: none;
   opacity: 0;
@@ -320,6 +533,35 @@ html, body {
 
 #browse-hint.visible {
   opacity: 1;
+}
+/* Clear of the on-screen remote: beside it, or above it on a phone. */
+html.touch-ui #browse-hint {
+  max-width: calc(100% - 420px);
+}
+@media (max-width: 760px) {
+  /* Icons only, level with the remote. The names stay for screen readers. */
+  #store-toolbar {
+    top: auto;
+    bottom: 16px;
+    transform: none;
+    display: grid;
+    grid-template-columns: repeat(2, 56px);
+  }
+  #store-toolbar button {
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+    font-size: 0;
+  }
+  html.touch-ui #browse-hint {
+    bottom: 226px;
+    max-width: 90%;
+    font-size: 18px;
+  }
+  html.touch-ui #terminal-entry {
+    bottom: 226px;
+    width: calc(100% - 32px);
+  }
 }
 
 /* Dev Console Log Overlay */
@@ -1473,12 +1715,15 @@ html, body {
   -webkit-backdrop-filter: blur(20px);
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
   align-items: center;
   gap: 24px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.5s ease-in-out;
+  /* Its fields must leave the tab order too: one holding focus unseen would
+     swallow every store key (InputManager ignores keys typed into inputs). */
+  visibility: hidden;
+  transition: opacity 0.5s ease-in-out, visibility 0s linear 0.5s;
   overflow-y: auto;
   padding: 40px 20px;
 }
@@ -1498,6 +1743,8 @@ html, body {
 }
 
 #login-overlay.visible {
+  visibility: visible;
+  transition: opacity 0.5s ease-in-out;
   opacity: 1;
   pointer-events: auto;
 }
@@ -1555,7 +1802,7 @@ html, body {
 
 .login-columns {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 24px;
   margin-top: 10px;
   margin-bottom: 10px;
@@ -1597,11 +1844,18 @@ html, body {
 }
 
 .column-desc {
-  font-size: 0.85rem;
+  font-size: 1rem;
   color: #94a3b8;
   line-height: 1.4;
   margin-bottom: 8px;
   min-height: 48px;
+}
+
+/* The sign-in fields sit in their own box, outside the column's gap. */
+#login-direct-creds {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .input-group {
@@ -1613,7 +1867,7 @@ html, body {
 
 .input-group label {
   font-family: var(--font-title);
-  font-size: 0.8rem;
+  font-size: 1rem;
   font-weight: bold;
   color: var(--bb-yellow);
   text-shadow: 0 0 4px rgba(255, 204, 0, 0.3);
@@ -1723,9 +1977,9 @@ html, body {
 }
 
 .login-error {
-  color: #ef4444;
+  color: #ff8a80;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: 1.1rem;
   text-align: center;
   min-height: 20px;
   text-shadow: 0 0 4px rgba(239, 68, 68, 0.3);
@@ -1744,7 +1998,7 @@ html, body {
   padding: 14px;
   border-radius: 8px;
   font-family: var(--font-title);
-  font-size: 1rem;
+  font-size: 1.15rem;
   font-weight: bold;
   text-transform: uppercase;
   letter-spacing: 1px;
@@ -1754,15 +2008,15 @@ html, body {
 }
 
 .login-btn.primary-btn {
-  background: rgba(0, 240, 255, 0.1);
+  background: var(--bb-electric);
   border: 1px solid var(--bb-electric);
   color: #fff;
   text-shadow: 0 0 4px var(--bb-electric);
 }
 
 .login-btn.primary-btn:hover, .login-btn.primary-btn:focus {
-  background: var(--bb-electric);
-  color: #000;
+  background: #0a3fc4;
+  color: #fff;
   box-shadow: 0 0 15px var(--bb-electric);
   text-shadow: none;
   transform: translateY(-2px);
@@ -1771,7 +2025,7 @@ html, body {
 .login-btn.secondary-btn {
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid rgba(255, 255, 255, 0.15);
-  color: #94a3b8;
+  color: #e2e8f0;
 }
 
 .login-btn.secondary-btn:hover, .login-btn.secondary-btn:focus {
@@ -1784,7 +2038,7 @@ html, body {
 .login-desc {
   font-family: var(--font-body);
   font-size: 0.8rem;
-  color: #475569;
+  color: #a3b1c6;
   text-align: center;
 }
 
@@ -1980,7 +2234,7 @@ html, body {
   padding-bottom: 6px;
   font-family: var(--font-title);
   font-size: 0.9rem;
-  color: #64748b;
+  color: #a3b1c6;
   letter-spacing: 1px;
   text-transform: uppercase;
 }
@@ -1992,6 +2246,76 @@ html, body {
   background: #10b981;
   box-shadow: 0 0 8px #10b981;
   animation: indicator-pulse 1.2s infinite alternate;
+}
+
+.boot-status {
+  text-align: center;
+}
+.boot-title {
+  font-family: var(--font-title);
+  font-size: 32px;
+  font-weight: 400;
+  letter-spacing: 1px;
+  color: #fff;
+}
+.boot-detail {
+  margin-top: 10px;
+  font-size: 18px;
+  line-height: 1.4;
+  color: #dbe6ff;
+}
+.boot-progress {
+  height: 14px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 2px solid var(--bb-yellow);
+  border-radius: 8px;
+  background: #00040a;
+}
+.boot-progress::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: var(--pct, 0%);
+  background: var(--bb-yellow);
+  transition: width 0.25s linear;
+}
+.boot-progress.indeterminate::before {
+  width: 30%;
+  animation: bootSlide 1.4s ease-in-out infinite alternate;
+}
+#boot-overlay:not(.visible) .boot-progress::before {
+  animation: none;
+}
+@keyframes bootSlide {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+#boot-locale-ja {
+  min-height: 52px;
+  border: 2px solid #fff;
+  border-radius: 6px;
+  background: transparent;
+  color: #fff;
+  font-family: var(--font-body);
+  font-size: 19px;
+  font-weight: 600;
+  pointer-events: auto;
+}
+#boot-overlay.visible, #boot-overlay.visible * {
+  cursor: default !important;
+}
+#boot-overlay.visible #boot-locale-ja {
+  cursor: pointer !important;
+}
+/* The overlay only fades out; keep Tab from finding the button afterwards. */
+#boot-overlay:not(.visible) #boot-locale-ja {
+  visibility: hidden;
+}
+@media (max-height: 760px) {
+  .boot-card { padding: 20px 28px; gap: 14px; }
+  .boot-logo-container { width: 180px; margin-top: 0; }
+  .boot-console { height: 110px; padding: 10px 14px; }
 }
 
 /* #boot-overlay hides via opacity: 0 (not display: none) once boot finishes,
@@ -2854,8 +3178,8 @@ html, body {
   top: 100px;
   right: 25px;
   z-index: 1000;
-  width: 250px;
-  background: rgba(10, 20, 50, 0.75);
+  width: 300px;
+  background: rgba(10, 20, 50, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 12px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
@@ -2871,6 +3195,11 @@ html, body {
   pointer-events: none;
 }
 
+/* Below the Enter VR button and its note. */
+#app-container:has(#vr-entry:not([hidden])) .walk-hud-overlay {
+  top: 172px;
+}
+
 .walk-hud-overlay.visible {
   opacity: 1;
   visibility: visible;
@@ -2880,7 +3209,7 @@ html, body {
 }
 
 .walk-hud-title {
-  font-size: 0.85rem;
+  font-size: 1.1rem;
   font-weight: 800;
   text-transform: uppercase;
   color: #ffa903;
@@ -2927,7 +3256,7 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 4px;
   padding: 2px 6px;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: bold;
   min-width: 16px;
   text-align: center;
@@ -2936,8 +3265,8 @@ html, body {
 }
 
 .walk-hud-desc {
-  font-size: 11px;
-  color: #cccccc;
+  font-size: 16px;
+  color: #ffffff;
   margin-left: auto;
 }
 
@@ -2981,3 +3310,19 @@ html, body {
   pointer-events: none !important;
 }
 
+/* DOM motion only; the 3D store has its own comfort settings. Durations go to
+   almost zero rather than none, so transitionend/animationend still fire. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* A frozen 30% bar would read as progress. */
+  .boot-progress.indeterminate::before {
+    width: 100%;
+    opacity: 0.35;
+    animation: none !important;
+  }
+}

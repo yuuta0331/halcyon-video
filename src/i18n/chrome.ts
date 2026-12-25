@@ -138,6 +138,7 @@ export function applyDocumentChrome(): void {
   setText('label[for="login-url"]', t('login.serverAddress'));
   setText('label[for="login-user"]', t('login.user'));
   setText('label[for="login-pass"]', t('login.pass'));
+  setAttr('#login-pass', 'placeholder', t('login.passOptional'));
   setText('#btn-plex-pin', t('login.plexPin'));
   setText('#plex-pin-panel .input-group label', t('login.plexEnter'));
   setText('#plex-pin-status', t('login.plexWait'));

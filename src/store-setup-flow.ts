@@ -39,7 +39,9 @@ import {
   setupScreenKey,
   setupScreenChar,
   setupScreenBackspace,
+  setupScreenReplaceText,
   setupScreenLines,
+  PROVIDER_NEEDS_ADDRESS,
   SETUP_PROVIDER_KINDS,
 } from './store-setup-screens';
 
@@ -123,6 +125,19 @@ function onTypedKey(e: KeyboardEvent): void {
   render();
   e.preventDefault();
   e.stopPropagation();
+}
+
+/** The page's own text field fills in the CRT row the cursor is on. */
+export function replaceSetupText(text: string): void {
+  if (!deps?.ui.isSetupOpen || isMembershipPickerOpen()) return;
+  screen = setupScreenReplaceText(screen, text);
+  deps.keyClick();
+  render();
+}
+
+/** False for a backend whose account supplies the address (Plex). */
+export function setupNeedsAddress(): boolean {
+  return screen.kind !== 'home' || PROVIDER_NEEDS_ADDRESS[screen.provider] !== false;
 }
 
 /** First-run entry: dock the camera and show NEW STORE SETUP. */

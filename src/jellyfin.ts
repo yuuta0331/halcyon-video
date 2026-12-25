@@ -4,6 +4,8 @@ import { invoke } from '@tauri-apps/api/core';
 // sibling specifier (same note as media-date-screen.ts).
 import { activeMediaCutoff, titleReleasedBy } from './media-release-date.ts';
 import { HEVC_MAIN_SUPPORTED, HEVC_MAIN10_SUPPORTED } from './playback-capability.ts';
+import { mapWithConcurrency } from './async-pool.ts';
+import { ProgressThrottle } from './progress-throttle.ts';
 import type { Movie, MediaStreamInfo, MovieVersion, MediaPlaybackInfo, Episode, JellyfinLibrary } from './providers/media-source-provider.ts';
 
 // The catalog shapes moved to the provider boundary (GH #32) so a second
@@ -322,12 +324,51 @@ export function buildItemImageUrl(
   token: string,
   itemId: string,
   kind: 'poster' | 'backdrop' | 'person',
-  maxWidth?: number
+  maxWidth?: number,
+  opts?: { tag?: string; quality?: number }
 ): string {
   const url = jellyfinUrl.replace(/\/$/, "");
   const path = kind === 'backdrop' ? 'Images/Backdrop/0' : 'Images/Primary';
   const width = maxWidth ? `&maxWidth=${maxWidth}` : '';
-  return `${url}/Items/${itemId}/${path}?api_key=${token}${width}`;
+  const quality = opts?.quality ? `&quality=${opts.quality}` : '';
+  const tag = opts?.tag ? `&tag=${encodeURIComponent(opts.tag)}` : '';
+  return `${url}/Items/${itemId}/${path}?api_key=${token}${width}${quality}${tag}`;
+}
+
+// How big the catalog asks for its art. Without a size Jellyfin sends the file
+// as scraped — commonly 2000x3000 for a poster and 3840x2160 for a backdrop —
+// for every title in the store. Jellyfin only ever scales down, does it once per
+// image and keeps the result on disk.
+//
+//  poster    decoded onto a 320x480 shelf face and a 640x960 detail slot
+//            (poster-quality.ts); 800 leaves both with pixels to spare, and is
+//            what 2.5D mode shows directly. rewritePosterUrlForFocus raises a
+//            smaller value, so nothing up close is limited by this.
+//  backdrop  drawn at 640 on the case back, larger on collection signs. 1280 is
+//            what the Plex provider has always asked for.
+//  person    a framed wall portrait.
+const ART_WIDTH = { poster: 800, backdrop: 1280, person: 480 } as const;
+// Unstated, a resized image is encoded at 100, several times the bytes of 90.
+const ART_QUALITY = 90;
+
+/**
+ * Art for a title in the catalog: sized, and tagged with the image's version.
+ * The tag is what makes it cacheable — Jellyfin answers a tagged request with a
+ * year's max-age and an untagged one with none — and, being part of the URL, it
+ * is also how replaced artwork gets noticed.
+ */
+function catalogArtUrl(
+  url: string,
+  token: string,
+  itemId: string,
+  kind: 'poster' | 'backdrop' | 'person',
+  tag: unknown,
+  maxWidth: number = ART_WIDTH[kind]
+): string {
+  return buildItemImageUrl(url, token, itemId, kind, maxWidth, {
+    tag: typeof tag === 'string' && tag ? tag : undefined,
+    quality: ART_QUALITY,
+  });
 }
 
 export function buildUserAvatarUrl(jellyfinUrl: string, userId: string, primaryImageTag?: string): string | null {
@@ -570,12 +611,24 @@ const CATALOG_PAGE_SIZE = 500;
 // listener, which is exactly the semantics a stall watchdog wants.
 let pageProgressTick: (() => void) | null = null;
 
+// How many catalog requests one sync keeps in flight. Each page is a heavy query
+// (People and MediaSources for 500 items), and a server with a few hundred
+// collections used to be asked about all of them in the same instant.
+const SYNC_CONCURRENCY = 4;
+
+// Only the image types the store shows, one of each: a list response otherwise
+// carries every logo, banner, thumb and extra backdrop, each with a blurhash.
+const IMAGE_INFO_PARAMS = 'EnableImageTypes=Primary,Backdrop&ImageTypeLimit=1';
+
 async function fetchItemsPaged(itemsUrl: string, token: string): Promise<any[]> {
   const items: any[] = [];
+  let total: number | null = null;
   for (;;) {
     const responseStr = await jellyfinRequest(
       "GET",
-      `${itemsUrl}&SortBy=SortName&SortOrder=Ascending&StartIndex=${items.length}&Limit=${CATALOG_PAGE_SIZE}`,
+      `${itemsUrl}&SortBy=SortName&SortOrder=Ascending&StartIndex=${items.length}&Limit=${CATALOG_PAGE_SIZE}` +
+        // Counting is a second query over the whole library; one answer will do.
+        (total === null ? '' : '&EnableTotalRecordCount=false'),
       undefined,
       token
     );
@@ -591,7 +644,9 @@ async function fetchItemsPaged(itemsUrl: string, token: string): Promise<any[]> 
     for (const item of pageItems) items.push(item);
     pageProgressTick?.();
 
-    const total = typeof pageData.TotalRecordCount === "number" ? pageData.TotalRecordCount : items.length;
+    if (total === null) {
+      total = typeof pageData.TotalRecordCount === "number" ? pageData.TotalRecordCount as number : items.length;
+    }
     // Empty-page guard keeps a server that under-reports pages from spinning forever.
     if (pageItems.length === 0 || items.length >= total) break;
   }
@@ -615,7 +670,7 @@ export async function fetchMediaCatalog(
     // per-library context, and the store's series flow (episode boxsets)
     // is driven by the per-library sync in fetchJellyfinLibrariesAndMovies.
     const rawItems = await fetchItemsPaged(
-      `${url}/Users/${userId}/Items?IncludeItemTypes=Movie,Video&Recursive=true&Fields=Path,Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,OfficialRating,DateCreated,Width,Height,MediaSources,CommunityRating,CriticRating,People,BackdropImageTags,Studios,PrimaryImageAspectRatio,ExtraType,ProviderIds,UserData`,
+      `${url}/Users/${userId}/Items?IncludeItemTypes=Movie,Video&Recursive=true&Fields=Path,Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,OfficialRating,DateCreated,Width,Height,MediaSources,CommunityRating,CriticRating,People,BackdropImageTags,Studios,PrimaryImageAspectRatio,ExtraType,ProviderIds,UserData&${IMAGE_INFO_PARAMS}`,
       token
     );
     const items = filterCatalogItems(rawItems, "global catalog");
@@ -646,12 +701,12 @@ export async function fetchMediaCatalog(
           .map((p: any) => ({
             id: p.Id,
             name: p.Name,
-            imageUrl: p.PrimaryImageTag ? buildItemImageUrl(url, token, p.Id, 'person') : undefined,
+            imageUrl: p.PrimaryImageTag ? catalogArtUrl(url, token, p.Id, 'person', p.PrimaryImageTag) : undefined,
           })),
         genres: item.Genres || [],
         localPath: item.Path || '',
-        posterUrl: buildItemImageUrl(url, token, item.Id, 'poster'),
-        backdropUrl: item.BackdropImageTags && item.BackdropImageTags.length > 0 ? buildItemImageUrl(url, token, item.Id, 'backdrop') : undefined,
+        posterUrl: catalogArtUrl(url, token, item.Id, 'poster', item.ImageTags?.Primary),
+        backdropUrl: item.BackdropImageTags && item.BackdropImageTags.length > 0 ? catalogArtUrl(url, token, item.Id, 'backdrop', item.BackdropImageTags[0]) : undefined,
         dateCreated: item.DateCreated || "",
         is4k: checkIs4k(item),
         communityRating: typeof item.CommunityRating === 'number' ? item.CommunityRating : undefined,
@@ -723,14 +778,13 @@ async function fetchCollectionMembership(
   // which is how fetchCollectionGaps learns the full member list (Jellyfin
   // only ever reports the members you already have).
   const boxSets = await fetchItemsPaged(
-    `${url}/Users/${userId}/Items?IncludeItemTypes=BoxSet&Recursive=true&Fields=ProviderIds`,
+    `${url}/Users/${userId}/Items?IncludeItemTypes=BoxSet&Recursive=true&Fields=ProviderIds&EnableUserData=false&${IMAGE_INFO_PARAMS}`,
     token
   );
-  await Promise.all(
-    boxSets.map(async (set: any) => {
+  await mapWithConcurrency(boxSets, SYNC_CONCURRENCY, async (set: any) => {
       if (!set?.Id || !set?.Name) return;
       const children = await fetchItemsPaged(
-        `${url}/Users/${userId}/Items?ParentId=${set.Id}&Recursive=true`,
+        `${url}/Users/${userId}/Items?ParentId=${set.Id}&Recursive=true&EnableImages=false&EnableUserData=false`,
         token
       );
       // Jellyfin auto-creates a BoxSet whenever ONE movie has two versions on
@@ -764,10 +818,10 @@ async function fetchCollectionMembership(
       // uses the backdrop as the card with the poster inset, so keep both.
       collectionArt.set(set.Name, {
         posterUrl: set.ImageTags?.Primary
-          ? buildItemImageUrl(url, token, set.Id, 'poster')
+          ? catalogArtUrl(url, token, set.Id, 'poster', set.ImageTags.Primary)
           : undefined,
         backdropUrl: set.BackdropImageTags && set.BackdropImageTags.length > 0
-          ? buildItemImageUrl(url, token, set.Id, 'backdrop')
+          ? catalogArtUrl(url, token, set.Id, 'backdrop', set.BackdropImageTags[0])
           : undefined,
       });
 
@@ -776,8 +830,7 @@ async function fetchCollectionMembership(
       for (const child of children) {
         if (child?.Id && !membership.has(child.Id)) membership.set(child.Id, set.Name);
       }
-    })
-  );
+  });
   if (rejected > 0) {
     console.log(`[Jellyfin] Ignored ${rejected} single-title BoxSet(s) (version pairs, not real collections).`);
   }
@@ -996,12 +1049,12 @@ export async function fetchJellyfinLibrariesAndMovies(
 
     const librariesList: JellyfinLibrary[] = [];
 
-    const libraryPromises = movieLibraries.map(async (lib: any) => {
+    const results = await mapWithConcurrency(movieLibraries, SYNC_CONCURRENCY, async (lib: any) => {
       console.log(`[Jellyfin] Syncing catalog for library "${lib.Name}" (${lib.Id})...`);
       onProgress?.(`library "${lib.Name}"`);
       try {
         const rawItems = await fetchItemsPaged(
-          `${url}/Users/${userId}/Items?ParentId=${lib.Id}&IncludeItemTypes=${CATALOG_ITEM_TYPES}&Recursive=true&Fields=Path,Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,OfficialRating,DateCreated,Width,Height,MediaSources,CommunityRating,CriticRating,People,BackdropImageTags,Studios,PrimaryImageAspectRatio,ExtraType,ProviderIds,UserData`,
+          `${url}/Users/${userId}/Items?ParentId=${lib.Id}&IncludeItemTypes=${CATALOG_ITEM_TYPES}&Recursive=true&Fields=Path,Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,OfficialRating,DateCreated,Width,Height,MediaSources,CommunityRating,CriticRating,People,BackdropImageTags,Studios,PrimaryImageAspectRatio,ExtraType,ProviderIds,UserData&${IMAGE_INFO_PARAMS}`,
           token
         );
         const items = filterCatalogItems(rawItems, `library "${lib.Name}"`);
@@ -1027,12 +1080,12 @@ export async function fetchJellyfinLibrariesAndMovies(
               .map((p: any) => ({
                 id: p.Id,
                 name: p.Name,
-                imageUrl: p.PrimaryImageTag ? buildItemImageUrl(url, token, p.Id, 'person') : undefined,
+                imageUrl: p.PrimaryImageTag ? catalogArtUrl(url, token, p.Id, 'person', p.PrimaryImageTag) : undefined,
               })),
             genres: item.Genres || [],
             localPath: item.Path || '',
-            posterUrl: buildItemImageUrl(url, token, item.Id, 'poster'),
-            backdropUrl: item.BackdropImageTags && item.BackdropImageTags.length > 0 ? buildItemImageUrl(url, token, item.Id, 'backdrop') : undefined,
+            posterUrl: catalogArtUrl(url, token, item.Id, 'poster', item.ImageTags?.Primary),
+            backdropUrl: item.BackdropImageTags && item.BackdropImageTags.length > 0 ? catalogArtUrl(url, token, item.Id, 'backdrop', item.BackdropImageTags[0]) : undefined,
             dateCreated: item.DateCreated || "",
             isSeries: item.Type === "Series",
             is4k: checkIs4k(item),
@@ -1068,7 +1121,6 @@ export async function fetchJellyfinLibrariesAndMovies(
       }
     });
 
-    const results = await Promise.all(libraryPromises);
     for (const res of results) {
       if (res) {
         librariesList.push(res);
@@ -1191,12 +1243,12 @@ export async function fetchSeriesEpisodes(
           : undefined,
       // Episode "still" — the Primary image on an Episode item. Sized down for
       // the on-box thumbnail; falls back to a placeholder if the load 404s.
-      thumbUrl: buildItemImageUrl(url, token, item.Id, 'poster', 400),
+      thumbUrl: catalogArtUrl(url, token, item.Id, 'poster', item.ImageTags?.Primary, 400),
       // Season this episode belongs to. Jellyfin Episode items carry SeasonId;
       // its Primary image is the season POSTER (2:3), used for the season chip.
       seasonId: item.SeasonId,
       seasonPrimaryUrl: item.SeasonId
-        ? buildItemImageUrl(url, token, item.SeasonId, 'poster', 400)
+        ? catalogArtUrl(url, token, item.SeasonId, 'poster', undefined, 400)
         : undefined
     }));
   } catch (e) {
@@ -1212,6 +1264,8 @@ export async function fetchSeriesEpisodes(
 // and in authenticateUser, which is how the two could have drifted apart, and
 // the DeviceId inside it has to be resolved per install rather than baked in.
 
+const progressThrottle = new ProgressThrottle();
+
 /**
  * Report playback start to Jellyfin.
  * This lets the server track what's playing and update "Continue Watching".
@@ -1222,6 +1276,7 @@ export async function reportPlaybackStart(
   itemId: string
 ): Promise<void> {
   const url = jellyfinUrl.replace(/\/$/, "");
+  progressThrottle.reset();
   try {
     await jellyfinRequest(
       "POST",
@@ -1246,6 +1301,7 @@ export async function reportPlaybackStopped(
   positionTicks: number = 0
 ): Promise<void> {
   const url = jellyfinUrl.replace(/\/$/, "");
+  progressThrottle.reset();
   try {
     await jellyfinRequest(
       "POST",
@@ -1263,7 +1319,8 @@ export async function reportPlaybackStopped(
 /**
  * Report ongoing playback position to Jellyfin (drives the "Continue Watching"
  * progress bar). Call this periodically and on pause/seek while the in-app
- * player is running.
+ * player is running; reports that say nothing new are dropped here (see
+ * progress-throttle.ts), so callers needn't pace themselves.
  */
 export async function reportPlaybackProgress(
   jellyfinUrl: string,
@@ -1272,6 +1329,7 @@ export async function reportPlaybackProgress(
   positionTicks: number,
   isPaused: boolean
 ): Promise<void> {
+  if (!progressThrottle.shouldSend({ itemId, positionTicks, isPaused })) return;
   const url = jellyfinUrl.replace(/\/$/, "");
   try {
     await jellyfinRequest(
@@ -1284,6 +1342,13 @@ export async function reportPlaybackProgress(
   } catch (e) {
     console.warn("[Jellyfin] Failed to report playback progress:", e);
   }
+}
+
+export function newPlaySession(): { DeviceId: string; PlaySessionId: string } {
+  return {
+    DeviceId: jellyfinDeviceId(),
+    PlaySessionId: `halcyon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  };
 }
 
 /**
