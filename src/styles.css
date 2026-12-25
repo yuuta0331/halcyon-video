@@ -539,6 +539,20 @@ html.touch-ui #browse-hint {
   max-width: calc(100% - 420px);
 }
 @media (max-width: 760px) {
+  /* Icons only, level with the remote. The names stay for screen readers. */
+  #store-toolbar {
+    top: auto;
+    bottom: 16px;
+    transform: none;
+    display: grid;
+    grid-template-columns: repeat(2, 56px);
+  }
+  #store-toolbar button {
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+    font-size: 0;
+  }
   html.touch-ui #browse-hint {
     bottom: 226px;
     max-width: 90%;
