@@ -513,8 +513,7 @@ html.touch-ui #store-remote,
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
-  /* Clear of the on-screen remote on a narrow headset window. */
-  max-width: calc(100% - 420px);
+  max-width: 90%;
   font-family: var(--font-title);
   /* 10-ft type floor (review §4.4): nothing user-facing under 22px @1080p. */
   font-size: 22px;
@@ -534,6 +533,21 @@ html.touch-ui #store-remote,
 
 #browse-hint.visible {
   opacity: 1;
+}
+/* Clear of the on-screen remote: beside it, or above it on a phone. */
+html.touch-ui #browse-hint {
+  max-width: calc(100% - 420px);
+}
+@media (max-width: 760px) {
+  html.touch-ui #browse-hint {
+    bottom: 226px;
+    max-width: 90%;
+    font-size: 18px;
+  }
+  html.touch-ui #terminal-entry {
+    bottom: 226px;
+    width: calc(100% - 32px);
+  }
 }
 
 /* Dev Console Log Overlay */
@@ -2280,6 +2294,10 @@ html.touch-ui #store-remote,
 #boot-overlay.visible #boot-locale-ja {
   cursor: pointer !important;
 }
+/* The overlay only fades out; keep Tab from finding the button afterwards. */
+#boot-overlay:not(.visible) #boot-locale-ja {
+  visibility: hidden;
+}
 @media (max-height: 760px) {
   .boot-card { padding: 20px 28px; gap: 14px; }
   .boot-logo-container { width: 180px; margin-top: 0; }
@@ -3286,5 +3304,11 @@ html.touch-ui #store-remote,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  /* A frozen 30% bar would read as progress. */
+  .boot-progress.indeterminate::before {
+    width: 100%;
+    opacity: 0.35;
+    animation: none !important;
   }
 }

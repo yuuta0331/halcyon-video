@@ -3,7 +3,8 @@
 // The shelf arrays have no CPU copy on the cheap graph (poster-soft-copies.ts),
 // so a restored context comes back with blank covers that still count as
 // loaded. The usual cause is memory pressure, and a reload is what gives that
-// memory back: start over, but never in a loop.
+// memory back: start over, but never in a loop. This covers the boot screen; once
+// the store is open main.ts does it, and knows to wait for a film to end.
 
 import { usesCheapResourceGraph } from './resource-profile.ts';
 
@@ -18,6 +19,7 @@ export function mayReloadAfterContextLoss(last: string | null, now: number): boo
 export function attachContextRecovery(canvas: HTMLCanvasElement): void {
   canvas.addEventListener('webglcontextrestored', () => {
     if (!usesCheapResourceGraph() || !canvas.isConnected) return;
+    if (!document.getElementById('boot-overlay')?.classList.contains('visible')) return;
     try {
       if (!mayReloadAfterContextLoss(sessionStorage.getItem(KEY), Date.now())) return;
       sessionStorage.setItem(KEY, String(Date.now()));

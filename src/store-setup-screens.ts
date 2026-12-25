@@ -86,6 +86,15 @@ export function setupScreenBackspace(s: SetupScreen): SetupScreen {
   return s;
 }
 
+/** Overtype the field the cursor is on (a real text field, pasted text). */
+export function setupScreenReplaceText(s: SetupScreen, text: string): SetupScreen {
+  const value = text.slice(0, 300);
+  if (s.kind === 'home' && s.row === 1) return { ...s, address: value.replace(/\s/g, ''), error: undefined };
+  if (s.kind === 'manual-auth' && s.row === 0) return { ...s, username: value, error: undefined };
+  if (s.kind === 'manual-auth' && s.row === 1) return { ...s, password: value, error: undefined };
+  return s;
+}
+
 export function setupScreenKey(s: SetupScreen, key: SetupKey): { state: SetupScreen; action?: SetupAction } {
   switch (s.kind) {
     case 'home': {

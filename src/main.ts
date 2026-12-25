@@ -76,7 +76,7 @@ import {
   maybeOpenSetupTerminal,
   logOutToOpeningDay,
 } from './boot-flow';
-import { setupTerminalInput } from './store-setup-flow';
+import { replaceSetupText, setupNeedsAddress, setupTerminalInput } from './store-setup-flow';
 import { registerLibraryToggles } from './library-settings';
 import { getActiveTheme, applyThemeCssVars, THEMES, resolveThemeId } from './themes';
 import { detectGateReason, runDeviceGate } from './device-gate';
@@ -134,6 +134,7 @@ import { activateVrEntry, initVrEntry, refreshVrEntry } from './ui/vr-entry';
 import { initBootProgress, updateBootProgress } from './ui/boot-progress';
 import { initBackdropBack, initLocaleOffer, initStoreControls } from './ui/store-controls';
 import { initPointerMode } from './ui/pointer-mode';
+import { isHeadsetBrowser } from './ui/vr-entry-state';
 import { initTerminalEntry, isTerminalEntryTarget, refreshTerminalEntry } from './ui/terminal-entry';
 import { bindJp4aConsoleStoreScene, notifyJp4aConsoleEntry } from './xr/jp4a-console-entry';
 import type { CandyRow } from './fixtures/period-fixtures';
@@ -2136,6 +2137,7 @@ async function closeSearch() {
   }
 
   ui.isSearchOpen = false;
+  refreshTerminalEntry(); // gives the arrow keys back to the store at once
   storeScene?.exitSearchMode(); // camera returns to where the player was, desk CRT goes idle
   logToConsole('[Search] Search terminal closed.', 'system');
 }
@@ -2481,7 +2483,10 @@ async function initializeStoreScene(preservePosterCache = false) {
     armQualityBackstop();
     scene.onXrSessionChange = (presenting) => {
       syncXrEntryLabels(presenting);
+      // Again next task: when the headset ends the session, three still says
+      // "presenting" while this runs.
       refreshVrEntry();
+      window.setTimeout(refreshVrEntry);
     };
     void wireXrEntry({
       isTauri,
@@ -3610,6 +3615,8 @@ async function main() {
     },
     confirmSearch: () => { void confirmSearchSelection(); },
     setupInput: setupTerminalInput,
+    setupType: replaceSetupText,
+    setupNeedsAddress,
     pageProtocol: location.protocol,
   });
   // Also installs window.__fpsMeter and raises the FPS overlay if bb_fps_meter
@@ -4292,8 +4299,8 @@ async function main() {
   // Resolves immediately on hardware that's fine, which is every kiosk.
   // A headset browser looks like a small tablet to the gate, which would steer
   // it to 2.5D, the one mode without VR. If VR works here, 3D is what it wants.
-  const gate = detectGateReason();
-  if (gate !== 'touch-primary' || (await ensureXrSupportProbe({ isTauri })).state !== 'SUPPORTED') {
+  // Headsets only: a phone can claim VR support too (Cardboard).
+  if (detectGateReason() !== 'touch-primary' || !isHeadsetBrowser(navigator.userAgent) || (await ensureXrSupportProbe({ isTauri })).state !== 'SUPPORTED') {
     await runDeviceGate();
   }
 

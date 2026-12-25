@@ -38,7 +38,9 @@ function paint(): void {
     else bar.setAttribute('aria-valuenow', String(pct));
     bar.style.setProperty('--pct', `${pct ?? 0}%`);
   }
-  if (pct !== null) {
+  if (pct === null) {
+    setText('boot-title', t('ui.boot.opening')); // a rebuild starts over
+  } else {
     setText('boot-title', tfill('ui.boot.stocking', { pct }));
     setText('boot-detail', p.postersResolved < p.postersExpected
       ? tfill('ui.boot.posters', { done: p.postersResolved, total: p.postersExpected })

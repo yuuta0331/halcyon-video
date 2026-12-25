@@ -1,4 +1,5 @@
 // The 2D screen's Enter VR button, connect help and their strings (src/ui/).
+import { initialHomeScreen, setupScreenReplaceText, type SetupScreen } from '../src/store-setup-screens.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -107,4 +108,14 @@ test('the closed login form is out of the tab order', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /#login-overlay \{[^}]*visibility: hidden/);
   assert.match(css, /#login-overlay\.visible \{[^}]*visibility: visible/);
+});
+
+test('overtyping a setup field replaces all of it, spaces included', () => {
+  let s: SetupScreen = { kind: 'manual-auth', row: 0, username: 'John Smith', password: '' };
+  s = setupScreenReplaceText(s, 'John Smith');
+  assert.equal(s.kind === 'manual-auth' && s.username, 'John Smith');
+  s = setupScreenReplaceText({ ...initialHomeScreen('http://'), row: 1 }, ' https://a.lan ');
+  assert.equal(s.kind === 'home' && s.address, 'https://a.lan');
+  const onMenu = { ...initialHomeScreen('http://'), row: 2 };
+  assert.equal(setupScreenReplaceText(onMenu, 'x'), onMenu);
 });

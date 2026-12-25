@@ -9,6 +9,7 @@
 import { t } from '../i18n/index.ts';
 import type { SetupKey } from '../store-setup-screens.ts';
 import { addressProblem, connectErrorText } from './connect-help.ts';
+import { keepKeysOnButton } from './key-activation.ts';
 
 export interface TerminalEntryDeps {
   isSearchOpen: () => boolean;
@@ -20,6 +21,10 @@ export interface TerminalEntryDeps {
   confirmSearch: () => void;
   /** One remote press for the setup terminal. */
   setupInput: (key: SetupKey) => Promise<void>;
+  /** Overtype the setup row the cursor is on. */
+  setupType: (text: string) => void;
+  /** Must an address be typed, or does the account supply it (Plex)? */
+  setupNeedsAddress: () => boolean;
   pageProtocol: string;
 }
 
@@ -32,7 +37,6 @@ interface SetupScreenTell { kind: string; lines: string[]; cursorLine: number }
 const FIRST_ROW_LINE = 5;
 /** …and both list four rows, with the error line after them. */
 const ERROR_LINE = 9;
-const MAX_FIELD = 300;
 
 let deps: TerminalEntryDeps | null = null;
 let form: HTMLFormElement | null = null;
@@ -43,7 +47,10 @@ let label2: HTMLLabelElement | null = null;
 let submit: HTMLButtonElement | null = null;
 let message: HTMLElement | null = null;
 let mode: Mode = 'none';
+/** Filling in the CRT rows: the form must not follow the screen meanwhile. */
 let sending = false;
+/** A sign-in is under way (Plex: up to 15 minutes) and its screen is still up. */
+let connecting = false;
 
 function setupTell(): SetupScreenTell | null {
   return (window as unknown as { __setupScreen?: SetupScreenTell }).__setupScreen ?? null;
@@ -63,6 +70,7 @@ export function refreshTerminalEntry(): void {
   const next = wantedMode();
   if (next === mode) return;
   mode = next;
+  connecting = false;
   form.dataset.mode = next;
   form.hidden = next === 'none';
   if (message) message.textContent = '';
@@ -90,11 +98,6 @@ export function isTerminalEntryTarget(e: Event): boolean {
   return !!form && e.target instanceof HTMLInputElement && form.contains(e.target);
 }
 
-function type(name: string): void {
-  // The CRT listens for real key events; <body> so its capture listener wins.
-  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
-}
-
 async function moveToRow(row: number): Promise<void> {
   for (let i = 0; i < 6; i++) {
     const tell = setupTell();
@@ -103,20 +106,16 @@ async function moveToRow(row: number): Promise<void> {
   }
 }
 
-/** Overtype one CRT field: clear what is there, then send the new text. */
 async function fillRow(row: number, value: string): Promise<void> {
   await moveToRow(row);
-  for (let i = 0; i < MAX_FIELD; i++) {
-    const line = setupTell()?.lines[FIRST_ROW_LINE + row] ?? '';
-    if (/\s_$/.test(line)) break; // only the cursor is left
-    type('Backspace');
-  }
-  for (const ch of value) type(ch);
+  deps!.setupType(value);
 }
 
 async function sendSetup(): Promise<void> {
   if (mode === 'address') {
-    const problem = addressProblem({ address: first!.value, pageProtocol: deps!.pageProtocol });
+    const optional = !first!.value.trim() && !deps!.setupNeedsAddress();
+    const problem = optional ? null
+      : addressProblem({ address: first!.value, pageProtocol: deps!.pageProtocol });
     if (problem) {
       message!.textContent = problem;
       return;
@@ -134,10 +133,17 @@ async function sendSetup(): Promise<void> {
   await moveToRow(2);
   (document.activeElement as HTMLElement | null)?.blur?.();
   const sent = { mode, address: first!.value.trim() };
+  // From here the CRT has its own screens (dialing, a Plex code to copy): let
+  // the form follow them instead of staying up until the sign-in is over.
+  sending = false;
+  connecting = true;
   await deps!.setupInput('ok');
+  connecting = false;
   // The CRT adds its error under the menu rows; the field says what to do.
   const failure = setupTell()?.lines[ERROR_LINE];
   if (!failure || wantedMode() !== sent.mode) return;
+  refreshTerminalEntry(); // back from the CRT's screens with an empty form
+  first!.value = sent.address;
   message!.textContent = sent.mode === 'address'
     ? connectErrorText('No response', { address: sent.address, pageProtocol: deps!.pageProtocol })
     : failure;
@@ -165,6 +171,7 @@ export function initTerminalEntry(d: TerminalEntryDeps): void {
   submit = form.querySelector('button');
   message = form.querySelector('.te-message');
   host.appendChild(form);
+  keepKeysOnButton(submit!);
 
   // Registered at startup, so it runs before the setup terminal's own capture
   // listener: typing in these fields must not also land on the CRT.
@@ -185,8 +192,8 @@ export function initTerminalEntry(d: TerminalEntryDeps): void {
       deps?.confirmSearch();
       return;
     }
-    if (sending) return;
+    if (sending || connecting) return;
     sending = true;
-    void sendSetup().finally(() => { sending = false; });
+    void sendSetup().finally(() => { sending = false; connecting = false; });
   });
 }

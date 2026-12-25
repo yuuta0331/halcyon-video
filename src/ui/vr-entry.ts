@@ -47,7 +47,7 @@ export function refreshVrEntry(): void {
     error,
   });
   const key = JSON.stringify(view);
-  if (key === painted && button.textContent === view.label) return;
+  if (key === painted && button.textContent === view.label && button.hidden === !view.visible) return;
   painted = key;
   root.hidden = !view.visible;
   button.hidden = !view.visible;
@@ -64,7 +64,7 @@ export function refreshVrEntry(): void {
 /** Enter (or leave) VR and report the outcome under the button. */
 export async function activateVrEntry(): Promise<void> {
   if (!deps || entering) return;
-  if (deps.isFlatMode()) {
+  if (deps.isFlatMode() && button?.getAttribute('aria-disabled') !== 'true') {
     // Building the 3D store outlives this click's user activation, so VR
     // itself needs a second press; the note says so.
     await deps.openStore3d();
