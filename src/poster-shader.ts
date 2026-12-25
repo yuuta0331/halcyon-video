@@ -150,8 +150,9 @@ export function posterArrayUniforms(shader: THREE.WebGLProgramParametersWithUnif
     value: textureArrayManager.lowResArray ?? textureArrayManager.highResArray,
   };
   const highResMapArray = shader.uniforms.highResMapArray = { value: textureArrayManager.highResArray };
-  const shelfMapArray = shader.uniforms.shelfMapArray = { value: textureArrayManager.highResArray };
-  const posterBankOffset = shader.uniforms.posterBankOffset = { value: 0 };
+  const drawn = textureArrayManager.drawBankUniforms();
+  const shelfMapArray = shader.uniforms.shelfMapArray = { value: drawn.texture };
+  const posterBankOffset = shader.uniforms.posterBankOffset = { value: drawn.offset };
   const posterBankSize = shader.uniforms.posterBankSize = { value: textureArrayManager.bankSize };
   const posterBankCount = shader.uniforms.posterBankCount = { value: textureArrayManager.bankCount };
   const posterLowResBase = shader.uniforms.posterLowResBase = { value: textureArrayManager.lowResBase };

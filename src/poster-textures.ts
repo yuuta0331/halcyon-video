@@ -791,10 +791,24 @@ class TextureArrayManager {
     }));
   }
 
+  private drawBank = 0;
+
+  /**
+   * What the bank being drawn samples. A program is compiled between a mesh's
+   * onBeforeRender and its first draw, so new uniforms must start from here or
+   * that draw shows the first bank's covers.
+   */
+  public drawBankUniforms(): { texture: THREE.DataArrayTexture | null; offset: number } {
+    return {
+      texture: this.bankTexture(this.drawBank) ?? this.highResArray,
+      offset: this.bankCount <= 1 ? 0 : Math.max(0, this.drawBank) * this.bankSize,
+    };
+  }
+
   public bindDrawBank(bank: number): void {
     noteBindDrawBank(bank);
-    const tex = this.bankTexture(bank) ?? this.highResArray;
-    const offset = this.bankCount <= 1 ? 0 : Math.max(0, bank) * this.bankSize;
+    this.drawBank = bank;
+    const { texture: tex, offset } = this.drawBankUniforms();
     const updateUniforms = (mat: any) => {
       if (!mat?.userData?.compiledUniformsList) return;
       for (const u of mat.userData.compiledUniformsList) {
