@@ -7,7 +7,8 @@ import { posterBankBase, posterBankMaterial, posterBankMaterials } from '../src/
 import { compactFaceGroups, leanCaseGeometry } from '../src/perf/lean-case-geometry.ts';
 import { leanRoomLight } from '../src/perf/lean-lighting.ts';
 import { leanMaterial } from '../src/perf/lean-materials.ts';
-import { StaticBatcher, STATIC_SOURCE_LAYER } from '../src/perf/static-batch.ts';
+import { drawnLayerMask, StaticBatcher, STATIC_SOURCE_LAYER } from '../src/perf/static-batch.ts';
+import { sampleSignageStereo, stereoSignagePass } from '../src/xr/stereo-signage-probe.ts';
 import { boxFilterPosterHalf } from '../src/poster-mip-chain.ts';
 import { mayReloadAfterContextLoss } from '../src/perf/context-recovery.ts';
 import { PosterSoftCopies } from '../src/poster-soft-copies.ts';
@@ -225,4 +226,28 @@ test('a lost GPU context reloads the page once, never in a loop', () => {
   assert.equal(mayReloadAfterContextLoss('990000', 1_000_000), false);
   assert.equal(mayReloadAfterContextLoss('900000', 1_000_000), true);
   assert.equal(mayReloadAfterContextLoss('junk', 1_000_000), true);
+});
+
+test('a batched sign is judged by the layer its batch is drawn on', () => {
+  const material = new THREE.MeshStandardMaterial();
+  const build = (layer: number) => {
+    const root = new THREE.Scene();
+    for (let i = 0; i < 2; i++) {
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(), material);
+      sign.userData.isSign = true;
+      sign.layers.set(layer);
+      root.add(sign);
+    }
+    const batcher = new StaticBatcher(root);
+    assert.equal(batcher.build().sources, 2);
+    const batch = root.children.find((o) => o.name === 'static-batch')!;
+    assert.equal(drawnLayerMask(root.children[0]!), batch.layers.mask);
+    return { batcher, root };
+  };
+  const both = build(0);
+  assert.equal(stereoSignagePass(sampleSignageStereo(both.root, 1)), true);
+  // Layer 1 is three's left-eye-only layer: batching must not hide that.
+  assert.equal(stereoSignagePass(sampleSignageStereo(build(1).root, 1)), false);
+  both.batcher.dispose();
+  assert.equal(both.root.children[0]!.userData.drawnLayers, undefined);
 });

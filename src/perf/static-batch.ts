@@ -103,6 +103,11 @@ export interface StaticBatchStats {
   triangles: number;
 }
 
+/** The layers an object is really drawn on: its batch's, if it is in one. */
+export function drawnLayerMask(object: THREE.Object3D): number {
+  return (object.userData.drawnLayers as number | undefined) ?? object.layers.mask;
+}
+
 export class StaticBatcher {
   private sources: Source[] = [];
   private batches: THREE.Mesh[] = [];
@@ -169,6 +174,7 @@ export class StaticBatcher {
     }
     for (const source of useful) {
       source.mesh.layers.set(STATIC_SOURCE_LAYER);
+      source.mesh.userData.drawnLayers = source.layers;
       this.sources.push(source);
     }
     return this.stats();
@@ -267,10 +273,15 @@ export class StaticBatcher {
       index.addUpdateRange(range.start, range.count);
       index.needsUpdate = true;
     }
-    source.mesh.layers.mask = source.layers;
+    this.release(source);
     this.sources[at] = this.sources[this.sources.length - 1]!;
     this.sources.pop();
     this.ejected++;
+  }
+
+  private release(source: Source): void {
+    source.mesh.layers.mask = source.layers;
+    delete source.mesh.userData.drawnLayers;
   }
 
   stats(): StaticBatchStats {
@@ -283,7 +294,7 @@ export class StaticBatcher {
   }
 
   dispose(): void {
-    for (const source of this.sources) source.mesh.layers.mask = source.layers;
+    for (const source of this.sources) this.release(source);
     for (const batch of this.batches) {
       batch.removeFromParent();
       batch.geometry.dispose();

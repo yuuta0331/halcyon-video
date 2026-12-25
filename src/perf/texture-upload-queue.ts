@@ -207,6 +207,11 @@ function processUploads(source: UploadPumpOwner = 'page') {
         continue;
       }
       noteExpensivePromotion(decision);
+    } else if (isExpensiveUpload(item.cost)) {
+      // Off-headset uploads leave the queue too. Not counting them pinned the
+      // queue at its cap after one focus poster, and from then on no poster
+      // got its sharp tier: not on the page, and not in VR afterwards.
+      noteExpensiveQueued(-1);
     }
     try {
       item.run();

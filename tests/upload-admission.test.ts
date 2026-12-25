@@ -21,7 +21,7 @@ import {
   resetTextureUploadQueueForTests,
   setUploadTurbo,
 } from '../src/perf/texture-upload-queue.ts';
-import { resetUploadPumpSchedulerForTests } from '../src/perf/texture-upload-scheduler.ts';
+import { resetUploadPumpSchedulerForTests, setPageUploadRafForTests } from '../src/perf/texture-upload-scheduler.ts';
 import { setXrUploadPresenting } from '../src/perf/upload-policy.ts';
 import { storeVisibleWork } from '../src/perf/store-visible-work.ts';
 import {
@@ -242,4 +242,22 @@ test('production admission probe covers pressure + FOCUS priority', () => {
   assert.equal(result.afterDrain.pendingUpload, 0);
   assert.equal(result.detailReject.uploadInFlight, false);
   assert.equal(typeof result.stale.lutEntryCount, 'number');
+});
+
+test('uploads on the page give their queue place back, so the sharp tier keeps working', () => {
+  setUploadTurbo(true);
+  const frames: FrameRequestCallback[] = [];
+  setPageUploadRafForTests({ requestAnimationFrame: (cb) => frames.push(cb) });
+  try {
+    let ran = 0;
+    for (let i = 0; i < XR_EXPENSIVE_QUEUE_CAP * 3; i++) {
+      const r = queueTextureUpload(() => { ran++; }, 'priority', { cost: i % 2 ? 'near' : 'focus', movieId: `p${i}` });
+      assert.equal(r.accepted, true, `upload ${i}`);
+      while (frames.length) frames.shift()!(0);
+    }
+    assert.equal(ran, XR_EXPENSIVE_QUEUE_CAP * 3);
+    assert.equal(expensivePendingCount(), 0);
+  } finally {
+    setPageUploadRafForTests(null);
+  }
 });

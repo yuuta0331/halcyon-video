@@ -2,6 +2,7 @@
 // (Three.js left-eye-only) to prove the checker would fail.
 
 import * as THREE from 'three';
+import { drawnLayerMask } from '../perf/static-batch.ts';
 import {
   bothXrEyesSeeLayer,
   MIRROR_SKIP_LAYER,
@@ -38,7 +39,7 @@ export function sampleSignageStereo(
   const rightMask = xrEyeLayerMask(userMask, 'right');
   root.traverse((obj) => {
     if (!obj.userData?.isSign) return;
-    const layer = primaryLayer(obj);
+    const layer = primaryLayer({ layers: { mask: drawnLayerMask(obj) } });
     const bit = 1 << layer;
     const left = (leftMask & bit) !== 0;
     const right = (rightMask & bit) !== 0;
