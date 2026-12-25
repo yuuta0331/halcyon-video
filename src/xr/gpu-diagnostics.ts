@@ -1,6 +1,7 @@
 // Secret-free GPU / XR resource diagnostics. Snapshots persist across the
 // Quest waiting-environment so a hung immersive session can still be read.
 
+import { xrQualityPolicy } from './resource-policy.ts';
 import {
   activeGpuCapabilities,
   activeResourceProfile,
@@ -390,8 +391,8 @@ export function gpuDiagnosticsSnapshot(): GpuDiagnostics {
     reflectionProbeCount: live.reflectionProbeCount ?? 0,
     environmentBakeResolution: profile.environmentBakeResolution,
     environmentBounceCount: profile.environmentBounceCount,
-    xrFramebufferScaleRequested: profile.framebufferScale,
-    xrFoveationRequested: profile.foveation,
+    xrFramebufferScaleRequested: xrQualityPolicy(profile).framebufferScale,
+    xrFoveationRequested: xrQualityPolicy(profile).foveation,
     xrFoveationEffective: foveationEffective,
     xrPhase,
     xrFrameCount,

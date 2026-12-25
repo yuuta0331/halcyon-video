@@ -46,6 +46,7 @@ export function attachXrRuntime(
       publishXrContent(scene);
     })
     : null;
+  let cursorsWereVisible = false;
   const xr = new XrRuntime({
     renderer: scene.renderer,
     scene: scene.scene,
@@ -60,6 +61,10 @@ export function attachXrRuntime(
       walk.xrSelectSlot(scene, slot);
       publishXrContent(scene);
     },
+    titleAction: (slot) => walk.xrSlotAction(scene, slot),
+    onTitleAction: (slot) => walk.xrConfirmSlotOnPage(scene, slot),
+    clearDistance: (origin, direction, maxDist) =>
+      walk.nearestObstacleDistance(scene, origin, direction, maxDist),
     onConsole: (msg, type) => scene.onConsoleLog(msg, type),
     getVideoElement: () => scene.xrVideoGetter?.() ?? null,
     requestRender: () => scene.requestRender(),
@@ -68,9 +73,11 @@ export function attachXrRuntime(
       if (enabled) scene.claimXrRenderLoop();
       scene.renderer.setAnimationLoop(enabled
         ? (time?: number) => {
+          scene.xr?.frameTarget.begin(scene.renderer);
           scene.xr?.prepareXrFrame(typeof time === 'number' ? time : performance.now());
           pumpTextureUploads();
           animate(time);
+          scene.xr?.frameTarget.end();
         }
         : null);
     },
@@ -80,7 +87,14 @@ export function attachXrRuntime(
         if (document.pointerLockElement === scene.renderer.domElement) {
           document.exitPointerLock();
         }
+        // The desktop overview's section marker ignores depth: in the headset
+        // it hung in front of every wall, and of the open menu.
+        cursorsWereVisible = scene.overviewCursors?.visible ?? false;
+        scene.overviewCursors?.setVisible(false);
+        if (scene.selectionArrow) scene.selectionArrow.visible = false;
       } else {
+        scene.overviewCursors?.setVisible(cursorsWereVisible);
+        scene.updateSelectionArrow(); // visibility follows the desktop mode
         restoreDesktopLoop();
       }
       scene.onXrSessionChange?.(presenting);

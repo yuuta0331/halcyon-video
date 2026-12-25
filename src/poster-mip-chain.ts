@@ -17,6 +17,22 @@ export function boxFilterPosterHalf(
   dw: number,
   dh: number,
 ): void {
+  if (sw === dw * 2 && sh === dh * 2) {
+    // Exact halving is almost every call; integer math keeps a full chain of a
+    // 320x480 cover well under a millisecond inside the upload budget.
+    let o = 0;
+    for (let y = 0; y < dh; y++) {
+      let a = (y * 2 * sw) << 2;
+      let b = a + (sw << 2);
+      for (let x = 0; x < dw; x++, a += 8, b += 8, o += 4) {
+        dst[o] = (src[a]! + src[a + 4]! + src[b]! + src[b + 4]! + 2) >> 2;
+        dst[o + 1] = (src[a + 1]! + src[a + 5]! + src[b + 1]! + src[b + 5]! + 2) >> 2;
+        dst[o + 2] = (src[a + 2]! + src[a + 6]! + src[b + 2]! + src[b + 6]! + 2) >> 2;
+        dst[o + 3] = (src[a + 3]! + src[a + 7]! + src[b + 3]! + src[b + 7]! + 2) >> 2;
+      }
+    }
+    return;
+  }
   for (let y = 0; y < dh; y++) {
     const sy0 = Math.floor(y * sh / dh);
     const sy1 = Math.max(sy0 + 1, Math.floor((y + 1) * sh / dh));

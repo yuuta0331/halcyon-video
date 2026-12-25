@@ -1,22 +1,21 @@
 import { t, type MessageKey } from '../i18n/index.ts';
 
-export type XrMenuAction = 'open-settings' | 'exit-vr' | 'close';
+export type XrMenuAction = 'open-settings' | 'open-help' | 'exit-vr' | 'close';
 
 export interface XrMenuRow {
   id: XrMenuAction;
   labelKey: MessageKey;
 }
 
-export function xrMenuRows(): XrMenuRow[] {
-  return [
-    { id: 'open-settings', labelKey: 'xr.menu.settings' },
-    { id: 'exit-vr', labelKey: 'xr.menu.exitVr' },
-    { id: 'close', labelKey: 'xr.menu.close' },
-  ];
-}
+const ROWS: readonly XrMenuRow[] = [
+  { id: 'open-settings', labelKey: 'xr.menu.settings' },
+  { id: 'open-help', labelKey: 'xr.menu.controls' },
+  { id: 'close', labelKey: 'xr.menu.close' },
+  { id: 'exit-vr', labelKey: 'xr.menu.exitVr' },
+];
 
-export function xrMenuTitle(): string {
-  return t('xr.menu.title');
+export function xrMenuRows(): readonly XrMenuRow[] {
+  return ROWS;
 }
 
 export function xrMenuRowLabel(row: XrMenuRow): string {
@@ -29,6 +28,5 @@ export function moveMenuIndex(index: number, dir: -1 | 1, length: number): numbe
 }
 
 export function menuActionAt(index: number): XrMenuAction {
-  const rows = xrMenuRows();
-  return rows[Math.max(0, Math.min(index, rows.length - 1))]!.id;
+  return ROWS[Math.max(0, Math.min(index, ROWS.length - 1))]!.id;
 }

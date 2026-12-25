@@ -1,3 +1,4 @@
+import { escapeHtml } from '../escape-html';
 import { Movie, Episode, fetchSeriesEpisodes, fetchFirstEpisodeOfSeries } from '../jellyfin';
 import { launchGame } from '../romm';
 import { retailAudio } from '../audio';
@@ -143,7 +144,7 @@ export function openDetailsOverlay(
   // from the LogoSpec onto an offscreen canvas (one-shot — flat mode is DOM,
   // not a render loop, and the brand can't change without a reload).
   const theme = getActiveTheme();
-  const headerLogoHtml = `<img class="flat-brand-logo-img" alt="${theme.brand.name}" src="${brandEmblemDataUrl(theme)}">`;
+  const headerLogoHtml = `<img class="flat-brand-logo-img" alt="${escapeHtml(theme.brand.name)}" src="${brandEmblemDataUrl(theme)}">`;
 
   overlayEl.innerHTML = `
     <div class="flat-detail-container bb-box-back">
@@ -156,21 +157,21 @@ export function openDetailsOverlay(
 
       <div class="bb-box-back__body">
         <div class="flat-detail-left">
-          <h1 class="flat-detail-title">${movie.title}</h1>
+          <h1 class="flat-detail-title">${escapeHtml(movie.title)}</h1>
           
           <div class="flat-detail-meta">
             ${movie.game ? `
-              <span class="flat-detail-badge-platform">${movie.platform}</span>
+              <span class="flat-detail-badge-platform">${escapeHtml(movie.platform)}</span>
               <span class="flat-detail-meta-divider">|</span>
-              <span class="flat-detail-meta-item">${movie.year}</span>
+              <span class="flat-detail-meta-item">${escapeHtml(movie.year)}</span>
             ` : movie.discovery ? `
-              <span class="flat-detail-meta-item">${movie.year}</span>
+              <span class="flat-detail-meta-item">${escapeHtml(movie.year)}</span>
             ` : `
-              <span class="flat-detail-meta-item">${movie.year}</span>
+              <span class="flat-detail-meta-item">${escapeHtml(movie.year)}</span>
               <span class="flat-detail-meta-divider">|</span>
-              <span class="flat-detail-meta-item">${movie.duration}</span>
+              <span class="flat-detail-meta-item">${escapeHtml(movie.duration)}</span>
               <span class="flat-detail-meta-divider">|</span>
-              <span class="flat-detail-meta-item">${movie.rating || 'NR'}</span>
+              <span class="flat-detail-meta-item">${escapeHtml(movie.rating || 'NR')}</span>
               ${movie.is4k ? `
                 <span class="flat-detail-meta-divider">|</span>
                 <span class="flat-detail-badge-4k">4K</span>
@@ -180,18 +181,18 @@ export function openDetailsOverlay(
 
           ${ratingsRowHtml}
 
-          <p class="flat-detail-overview">${movie.overview || t('flat.noDescription')}</p>
+          <p class="flat-detail-overview">${escapeHtml(movie.overview || t('flat.noDescription'))}</p>
 
           ${(movie.game || movie.discovery) ? '' : `
           <div class="flat-detail-credits">
             <div class="flat-detail-credits-label">${t('flat.director')}</div>
-            <div class="flat-detail-credits-value">${movie.director || t('flat.unknown')}</div>
+            <div class="flat-detail-credits-value">${escapeHtml(movie.director || t('flat.unknown'))}</div>
             
             <div class="flat-detail-credits-label">${t('flat.cast')}</div>
-            <div class="flat-detail-credits-value">${movie.actors && movie.actors.length > 0 ? movie.actors.join(', ') : t('flat.unknown')}</div>
+            <div class="flat-detail-credits-value">${movie.actors && movie.actors.length > 0 ? escapeHtml(movie.actors.join(', ')) : t('flat.unknown')}</div>
 
             <div class="flat-detail-credits-label">${t('flat.studio')}</div>
-            <div class="flat-detail-credits-value">${movie.studios && movie.studios.length > 0 ? movie.studios.join(', ') : t('flat.unknown')}</div>
+            <div class="flat-detail-credits-value">${movie.studios && movie.studios.length > 0 ? escapeHtml(movie.studios.join(', ')) : t('flat.unknown')}</div>
           </div>
           `}
 
@@ -220,14 +221,14 @@ export function openDetailsOverlay(
           ${movie.backdropUrl ? `
             <div class="bb-box-back__still-frame">
               <div class="bb-box-back__still-image-wrapper">
-                <img class="bb-box-back__still-image" src="${movie.backdropUrl}" alt="${movie.title} Still">
+                <img class="bb-box-back__still-image" src="${escapeHtml(movie.backdropUrl)}" alt="${escapeHtml(movie.title)} Still">
               </div>
             </div>
           ` : ''}
 
           <!-- MPAA rating block -->
           <div class="bb-box-back__rating-card">
-            <div class="bb-box-back__rating-symbol">${movie.rating || 'NR'}</div>
+            <div class="bb-box-back__rating-symbol">${escapeHtml(movie.rating || 'NR')}</div>
             <div class="bb-box-back__rating-info">
               <div class="bb-box-back__rating-details">${getRatingDescription(movie.rating)}</div>
             </div>
@@ -235,7 +236,7 @@ export function openDetailsOverlay(
 
           <!-- Barcode Sticker -->
           <div class="bb-box-back__barcode-sticker">
-            <div class="bb-box-back__barcode-brand">${theme.brand.name.toUpperCase()}</div>
+            <div class="bb-box-back__barcode-brand">${escapeHtml(theme.brand.name.toUpperCase())}</div>
             <div class="bb-box-back__barcode-graphic"></div>
             <div class="bb-box-back__barcode-value">*000${Math.floor(100000000 + Math.random() * 900000000)}*</div>
           </div>
@@ -443,7 +444,7 @@ export function openDetailsOverlay(
               epEl.innerHTML = `
                 <div class="flat-detail-episode-info">
                   <span class="flat-detail-episode-number">Season ${ep.seasonNumber}, Episode ${ep.episodeNumber}</span>
-                  <span class="flat-detail-episode-name">${ep.name || 'Episode ' + ep.episodeNumber}</span>
+                  <span class="flat-detail-episode-name">${escapeHtml(ep.name || 'Episode ' + ep.episodeNumber)}</span>
                 </div>
                 <div class="flat-detail-episode-play">▶</div>
               `;

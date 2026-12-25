@@ -35,6 +35,8 @@ export function stepLocomotion(
   sample: XrLocomotionSample,
   snap: SnapTurnState,
   speed = XR_MOVE_SPEED,
+  /** Radians per snap; 0 turns the turn stick off. */
+  snapRad = XR_SNAP_RAD,
 ): { step: XrLocomotionStep; snap: SnapTurnState } {
   const dead = XR_STICK_DEADZONE;
   let sx = sample.stickX;
@@ -52,7 +54,10 @@ export function stepLocomotion(
   let dz = 0;
   let moving = false;
   if (mag > 0) {
-    const stepDist = speed * sample.dt;
+    // Speed follows the stick from the edge of the dead zone, so a light push
+    // creeps along a shelf and a full push walks.
+    const push = Math.min(1, Math.max(0.15, (Math.hypot(sx, sy) - dead) / (1 - dead)));
+    const stepDist = speed * push * sample.dt;
     dx = (mx / mag) * stepDist;
     dz = (mz / mag) * stepDist;
     moving = true;
@@ -65,8 +70,8 @@ export function stepLocomotion(
   const ax = sample.snapX;
   if (Math.abs(ax) < XR_SNAP_THRESHOLD) {
     armed = true;
-  } else if (armed && cooldown === 0) {
-    yawDelta = ax > 0 ? -XR_SNAP_RAD : XR_SNAP_RAD;
+  } else if (snapRad > 0 && armed && cooldown === 0) {
+    yawDelta = ax > 0 ? -snapRad : snapRad;
     snapped = true;
     armed = false;
     cooldown = XR_SNAP_COOLDOWN_S;

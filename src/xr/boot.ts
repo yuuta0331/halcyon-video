@@ -45,6 +45,8 @@ export interface XrSessionActionResult {
   action: 'entered' | 'exited' | 'none';
   reason: XrSessionActionReason;
   error?: string;
+  /** DOMException name of a failed attempt, for a message people can act on. */
+  errorName?: string;
   presenting: boolean;
 }
 
@@ -167,7 +169,11 @@ async function runXrSessionAction(
     }
     console.warn('[XR] session request failed:', err);
     syncXrEntryLabels(!!scene.xr?.presenting);
-    return { ok: false, action: 'none', reason: 'ENTRY_FAILED', error: msg, presenting: !!scene.xr?.presenting };
+    return {
+      ok: false, action: 'none', reason: 'ENTRY_FAILED', error: msg,
+      ...(err instanceof Error && err.name !== 'Error' ? { errorName: err.name } : {}),
+      presenting: !!scene.xr?.presenting,
+    };
   }
 }
 

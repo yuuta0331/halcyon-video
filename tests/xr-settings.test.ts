@@ -93,7 +93,7 @@ test('XR Cancel does not persist or invoke apply callbacks', () => {
 test('bb_locale Apply persists, updates locale, and reopening sees ja', () => {
   memorySettings({ bb_locale: 'en', bb_outside: 'day', bb_fps_meter: '0' });
   const host = { exitVr() {}, getSettingsScene: () => null };
-  const session = new XrUiSession(host, () => 'XR_SAFE');
+  const session = new XrUiSession(host);
   session.openMenu();
   session.activate();
   assert.equal(session.mode, 'SETTINGS');
@@ -102,7 +102,7 @@ test('bb_locale Apply persists, updates locale, and reopening sees ja', () => {
   assert.equal(getSetting('bb_locale'), 'ja');
   assert.equal(getLocale(), 'ja');
   session.closeToWorld();
-  const again = new XrUiSession(host, () => 'XR_SAFE');
+  const again = new XrUiSession(host);
   assert.equal(again.draft.values.bb_locale, 'ja');
   const paint = again.paint();
   assert.equal(typeof paint.title, 'string');
@@ -159,18 +159,19 @@ test('desktop settings still use the same canonical definitions', () => {
   assert.equal(getSetting('bb_quality'), 'high');
 });
 
-test('unsupported desktop quality knobs remain status-only in XR_SAFE', () => {
+test('unsupported desktop quality knobs are never VR controls', () => {
   assert.equal(xrSettingExposure('bb_quality'), 'status');
   assert.equal(xrSettingExposure('bb_ao'), 'status');
   assert.equal(xrSettingExposure('bb_render_mode'), 'status');
   assert.equal(xrDesktopQualityAffectsXr('bb_quality', 'XR_SAFE'), false);
   assert.equal(xrQualityStatusLabel('XR_SAFE'), 'XR_SAFE');
   memorySettings({ bb_locale: 'en', bb_outside: 'day', bb_fps_meter: '0' });
-  const rows = xrSettingsRows(readXrDraft(), 'XR_SAFE');
-  const quality = rows.find((r) => r.id === 'bb_quality' || r.id === 'xr-quality');
-  assert.ok(quality);
-  assert.equal(quality!.kind, 'status');
-  assert.equal(rows.some((r) => r.id === 'bb_quality' && r.kind === 'cycle'), false);
+  // The panel offers VR's own picture quality, never the desktop knobs.
+  const ids = xrSettingsRows(readXrDraft()).map((r) => r.id as string);
+  assert.ok(ids.includes('xr-quality'));
+  for (const key of ['bb_quality', 'bb_ao', 'bb_render_mode', 'bb_fps_cap']) {
+    assert.equal(ids.includes(key), false, key);
+  }
 });
 
 test('no production XR path writes bb_* keys via localStorage.setItem', () => {
@@ -193,7 +194,7 @@ test('no production XR path writes bb_* keys via localStorage.setItem', () => {
 test('EN/JA values resolve through existing i18n', () => {
   assert.equal(t('xr.menu.title', 'en'), 'HALCYON VIDEO — MENU');
   assert.equal(t('xr.menu.settings', 'ja'), '設定');
-  assert.equal(t('xr.settings.apply', 'ja'), '適用');
+  assert.equal(t('xr.settings.quality', 'ja'), '画質');
   assert.equal(t('locale.label', 'ja'), '表示言語');
 });
 

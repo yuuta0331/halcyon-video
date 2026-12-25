@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { usesStablePosterBanks } from './perf/resource-profile';
-import { textureArrayManager } from './poster-textures';
+import { setDetailUniformBinder, textureArrayManager } from './poster-textures';
 import {
+  bindPosterDetailUniforms,
   getPosterDetailArray,
   getPosterDetailLut,
   getPosterDetailLutLayout,
@@ -64,17 +65,20 @@ export const XR_SAFE_POSTER_SAMPLE_GLSL = `
       uniform float posterFocusActive;
       vec4 samplePosterBank(bool hi, vec2 uv, float idx, vec2 ddx, vec2 ddy) {
         if (posterFocusActive > 0.5 && abs(idx - posterFocusIndex) < 0.5) {
-          return texture(posterFocusMap, uv);
+          return textureGrad(posterFocusMap, uv, ddx, ddy);
         }
         float w = max(posterDetailLutWidth, 1.0);
         float h = max(posterDetailLutHeight, 1.0);
-        float lx = mod(idx, w);
-        float ly = floor(idx / w);
+        // idx is interpolated: round before mod/floor or a value a hair under
+        // a row boundary reads the LUT entry of another title.
+        float cell = floor(idx + 0.5);
+        float lx = mod(cell, w);
+        float ly = floor(cell / w);
         float detail = texture(detailLayerTex, vec2((lx + 0.5) / w, (ly + 0.5) / h)).r;
         if (detail > 0.001) {
           return textureGrad(detailMapArray, vec3(uv, detail * 255.0 - 1.0), ddx, ddy);
         }
-        float layer = idx - posterBankOffset;
+        float layer = cell - posterBankOffset;
         return textureGrad(shelfMapArray, vec3(uv, layer), ddx, ddy);
       }
 `;
@@ -97,17 +101,20 @@ const XR_SAFE_POSTER_DIAGNOSTIC_GLSL = `
         bool diagSelected = livePosterDiagIndex >= 0.0 && abs(idx - livePosterDiagIndex) < 0.5;
         bool diagBaseOnly = diagSelected && livePosterDiagMode >= 1.0 && livePosterDiagMode <= 6.0;
         if (!diagBaseOnly && posterFocusActive > 0.5 && abs(idx - posterFocusIndex) < 0.5) {
-          return texture(posterFocusMap, uv);
+          return textureGrad(posterFocusMap, uv, ddx, ddy);
         }
         float w = max(posterDetailLutWidth, 1.0);
         float h = max(posterDetailLutHeight, 1.0);
-        float lx = mod(idx, w);
-        float ly = floor(idx / w);
+        // idx is interpolated: round before mod/floor or a value a hair under
+        // a row boundary reads the LUT entry of another title.
+        float cell = floor(idx + 0.5);
+        float lx = mod(cell, w);
+        float ly = floor(cell / w);
         float detail = texture(detailLayerTex, vec2((lx + 0.5) / w, (ly + 0.5) / h)).r;
         if (!diagBaseOnly && detail > 0.001) {
           return textureGrad(detailMapArray, vec3(uv, detail * 255.0 - 1.0), ddx, ddy);
         }
-        float layer = idx - posterBankOffset;
+        float layer = cell - posterBankOffset;
         if (diagSelected && livePosterDiagMode >= 2.0 && livePosterDiagMode <= 5.0) {
           return textureLod(shelfMapArray, vec3(uv, layer), livePosterDiagMode - 2.0);
         }
@@ -200,6 +207,13 @@ export function setLivePosterShaderDiagnostic(index: number | null, mode: LivePo
 export function livePosterShaderDiagnosticSnapshot() {
   return { index: liveDiagIndex, mode: liveDiagMode, code: LIVE_MODE_CODE[liveDiagMode] };
 }
+
+// Every poster bank has its own compiled uniforms (poster-bank-materials.ts), so
+// the near and focus tiers are bound on each of them, not on the last compiled.
+setDetailUniformBinder((u) => {
+  bindPosterDetailUniforms(u);
+  bindPosterFocusUniforms(u);
+});
 
 export function bindPosterBankUniforms(bank: number): void {
   textureArrayManager.bindDrawBank(bank);

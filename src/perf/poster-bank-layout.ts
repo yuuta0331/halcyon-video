@@ -22,7 +22,10 @@ const MIP_FACTOR = 4 / 3;
 export const MAX_CATALOG_BANKS = 64;
 /** One sampler2DArray per shelf draw. Catalog banks do not add samplers. */
 export const POSTER_SAMPLERS_PER_DRAW = 1;
-export const QUEST_SAFE_POSTER_GPU_BUDGET = 192 * 1024 * 1024;
+// The shelf arrays have no CPU mirror any more, so the budget can buy sharper
+// covers and still end below the old total: 128x192 for 2,000 titles and
+// 96x144 for 4,000.
+export const QUEST_SAFE_POSTER_GPU_BUDGET = 288 * 1024 * 1024;
 export const DESKTOP_POSTER_GPU_BUDGET = 512 * 1024 * 1024;
 
 export interface PosterBankLayout {

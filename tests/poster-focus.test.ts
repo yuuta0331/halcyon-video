@@ -223,6 +223,7 @@ test('FOCUS upload task owns actual row-chunk texSubImage2D transfer and restore
   const calls: Array<{ y: number; height: number; bytes: number }> = [];
   const state = { active: 33984, texture: 'original' as unknown, flip: 1, premul: 1, alignment: 4,
     rowLength: 9, skipRows: 3, skipPixels: 2 };
+  const mipBuilds: number[] = [];
   const gl = {
     TEXTURE_2D: 3553, TEXTURE_BINDING_2D: 32873, ACTIVE_TEXTURE: 34016,
     UNPACK_FLIP_Y_WEBGL: 37440, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441, UNPACK_ALIGNMENT: 3317,
@@ -249,6 +250,7 @@ test('FOCUS upload task owns actual row-chunk texSubImage2D transfer and restore
       if (pname === this.UNPACK_SKIP_ROWS) state.skipRows = value;
       if (pname === this.UNPACK_SKIP_PIXELS) state.skipPixels = value;
     },
+    generateMipmap() { mipBuilds.push(calls.length); },
     texSubImage2D(_target: number, _level: number, _x: number, y: number,
       _width: number, height: number, _format: number, _type: number, pixels: Uint8Array) {
       calls.push({ y, height, bytes: pixels.byteLength });
@@ -258,7 +260,8 @@ test('FOCUS upload task owns actual row-chunk texSubImage2D transfer and restore
     initTexture() {},
     properties: { get: () => ({ __webglTexture: gpuTexture }) },
     getContext: () => gl,
-    resetState() {},
+    // Never allowed inside an XR frame: it drops the headset's render target.
+    resetState() { assert.fail('resetState() during a poster upload'); },
   } as unknown as import('three').WebGLRenderer;
   initPosterFocusGpu({ slotLimit: 1, width: 4, height: 5, renderer });
   const pixels = Uint8Array.from({ length: 4 * 5 * 4 }, (_, i) => i);
@@ -272,6 +275,7 @@ test('FOCUS upload task owns actual row-chunk texSubImage2D transfer and restore
     { y: 2, height: 2, bytes: 32 },
     { y: 4, height: 1, bytes: 16 },
   ]);
+  assert.deepEqual(mipBuilds, [3], 'mips are built once, after the last chunk');
   assert.deepEqual(Array.from(getPosterFocusTexture(0).image.data as Uint8Array), Array.from(pixels));
   assert.equal(posterFocusResourceSnapshot().upload.status, 'complete');
   assert.equal(state.texture, 'original');

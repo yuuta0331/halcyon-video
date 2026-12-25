@@ -18,6 +18,7 @@
 // registry is the source of truth for the *UI* and the *apply behavior*, not a
 // mandate to migrate every read.
 
+import { escapeHtml } from './escape-html';
 import { initFpsMeter } from './fps-meter';
 import { setRemotePlayEnabled } from './remote-play';
 import { THEMES, getActiveTheme, resolveThemeId, WALL_PAINT_OPTIONS, applyThemeCssVars } from './themes';
@@ -1223,8 +1224,8 @@ export function buildStoreBrandPanel(container: HTMLElement, hooks: BrandPanelHo
     const main = document.createElement('span');
     main.className = 'settings-row-main';
     main.innerHTML = `
-      <span class="settings-row-label">${label}</span>
-      ${hint ? `<span class="settings-row-hint">${hint}</span>` : ''}
+      <span class="settings-row-label">${escapeHtml(label)}</span>
+      ${hint ? `<span class="settings-row-hint">${escapeHtml(hint)}</span>` : ''}
     `;
     row.appendChild(main);
     // Dot leader between the label and whatever control the caller appends —
@@ -1304,7 +1305,7 @@ export function buildStoreBrandPanel(container: HTMLElement, hooks: BrandPanelHo
         : tUi('setting.storeIdentity.hint');
     main.innerHTML = `
       <span class="settings-row-label">${tUi('setting.storeIdentity.label')}</span>
-      <span class="settings-row-hint">${hint}</span>
+      <span class="settings-row-hint">${escapeHtml(hint)}</span>
     `;
     row.appendChild(main);
     const strip = document.createElement('span');
@@ -1809,10 +1810,10 @@ export function buildSettingsGroupPreview(container: HTMLElement, group: Setting
     if (rowHint) row.dataset.hint = rowHint; // one-line footer-bar hint (CRT chrome)
     row.innerHTML = `
       <span class="settings-row-main">
-        <span class="settings-row-label">${def.label}</span>
+        <span class="settings-row-label">${escapeHtml(def.label)}</span>
       </span>
       <span class="settings-row-leader" aria-hidden="true"></span>
-      <span class="settings-row-value" id="setting-value-${def.key}">${currentValueLabel(def.key)}</span>
+      <span class="settings-row-value" id="setting-value-${def.key}">${escapeHtml(currentValueLabel(def.key))}</span>
     `;
     const thumb = createSettingThumb(def.key);
     if (thumb) {

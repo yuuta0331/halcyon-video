@@ -19,13 +19,14 @@ import * as THREE from 'three';
 import { perfTrace, perfSlot } from './perf-trace';
 import { type PosterPriorityClass } from './perf/store-readiness';
 import { activeGpuCapabilities, activeResourceProfile, usesStablePosterBanks } from './perf/resource-profile';
+import { PosterSoftCopies } from './poster-soft-copies';
 import { choosePosterBankLayout, layersPerBankFromCaps, QUEST_SAFE_POSTER_GPU_BUDGET, type PosterBankLayout } from './perf/poster-bank-layout';
 import { effectivePosterArrayLayerCeiling } from './perf/test-array-layer-ceiling';
 import { storeVisibleWork } from './perf/store-visible-work';
 import { noteBindDrawBank } from './perf/poster-bank-bind-observer';
 import { storeVisibleResidency } from './store-visible-residency';
 import { PosterResidencyWindow, estimatePosterArrayBytes, type PosterLease } from './poster-residency';
-import { pixelStorei } from './xr/gl-state';
+import { bindUploadTexture, pixelStorei, unbindUploadTexture } from './xr/gl-state';
 import { noteCpuWork, noteGpuSubmit } from './perf/xr-upload-metrics.ts';
 import { boxFilterPosterHalf, buildPosterMipChainForTest } from './poster-mip-chain.ts';
 export { buildPosterMipChainForTest } from './poster-mip-chain.ts';
@@ -43,6 +44,11 @@ const CT_ARRAYUP = perfSlot('arrayLayerN');
 let caseMaterialUniformProvider: (() => any[]) | null = null;
 export function setCaseMaterialUniformProvider(fn: () => any[]) {
   caseMaterialUniformProvider = fn;
+}
+
+/** Does this persisted material sample the poster arrays? */
+export function isPosterArrayMaterial(material: THREE.Material): boolean {
+  return !!caseMaterialUniformProvider?.().includes(material);
 }
 
 let detailUniformBinder: ((u: any) => void) | null = null;
@@ -264,9 +270,10 @@ function updateTextureArrayLayerImpl(
   pixelStorei(renderer, gl, gl.UNPACK_FLIP_Y_WEBGL, 0);
   pixelStorei(renderer, gl, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
 
-  // We use the active texture unit, but we MUST tell Three.js to reset its state cache
-  // afterwards because we are making raw WebGL calls that Three.js doesn't track.
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, webglTexture);
+  // Bound through three's own cache: this runs inside the XR frame callback,
+  // where a renderer.resetState() would drop the headset's render target (see
+  // xr/gl-state.ts).
+  bindUploadTexture(renderer, gl, gl.TEXTURE_2D_ARRAY, webglTexture);
 
   const submitT0 = typeof performance !== 'undefined' ? performance.now() : 0;
   try {
@@ -328,9 +335,7 @@ function updateTextureArrayLayerImpl(
 
   pixelStorei(renderer, gl, gl.UNPACK_FLIP_Y_WEBGL, oldFlipY ? 1 : 0);
   pixelStorei(renderer, gl, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, oldPremultiply ? 1 : 0);
-
-  // Restore Three.js state cache so it can re-bind textures correctly
-  renderer.resetState();
+  unbindUploadTexture(renderer, gl, gl.TEXTURE_2D_ARRAY);
 }
 
 // Scratch reuse: the result is consumed synchronously by texSubImage3D (GL
@@ -339,11 +344,11 @@ function updateTextureArrayLayerImpl(
 // heap spikes followed by GC-pause hitches in perf-trace.
 let downsampleScratch: Uint8Array | null = null;
 function downsample320To160(src: Uint8Array): Uint8Array {
-  return downsampleNearest(src, 320, 480, 160, 240);
+  return downsampleArea(src, 320, 480, 160, 240);
 }
 
 const shelfScratch = new Map<string, Uint8Array>();
-function downsampleNearest(
+function downsampleArea(
   src: Uint8Array,
   sw: number,
   sh: number,
@@ -355,29 +360,18 @@ function downsampleNearest(
     ? (downsampleScratch ??= new Uint8Array(dw * dh * 4))
     : (shelfScratch.get(key) ?? new Uint8Array(dw * dh * 4));
   if (dw !== 160 || dh !== 240) shelfScratch.set(key, dst);
-  let dstIdx = 0;
-  for (let y = 0; y < dh; y++) {
-    const srcY = Math.min(sh - 1, Math.floor((y + 0.5) * sh / dh));
-    const srcRow = srcY * sw * 4;
-    for (let x = 0; x < dw; x++) {
-      const srcX = Math.min(sw - 1, Math.floor((x + 0.5) * sw / dw));
-      const srcIdx = srcRow + srcX * 4;
-      dst[dstIdx] = src[srcIdx];
-      dst[dstIdx + 1] = src[srcIdx + 1];
-      dst[dstIdx + 2] = src[srcIdx + 2];
-      dst[dstIdx + 3] = src[srcIdx + 3];
-      dstIdx += 4;
-    }
-  }
+  // Area average, never decimation: picking every n-th texel turned cover
+  // titles into dotted noise before the GPU ever saw them.
+  boxFilterPosterHalf(src, sw, sh, dst, dw, dh);
   return dst;
 }
 
 function shelfPixelsFromDecoded(pixelData: Uint8Array, w: number, h: number): Uint8Array {
   if (pixelData.byteLength === w * h * 4) return pixelData;
-  if (pixelData.byteLength === 320 * 480 * 4) return downsampleNearest(pixelData, 320, 480, w, h);
-  if (pixelData.byteLength === 64 * 96 * 4) return downsampleNearest(pixelData, 64, 96, w, h);
-  if (pixelData.byteLength === 160 * 240 * 4) return downsampleNearest(pixelData, 160, 240, w, h);
-  return downsampleNearest(pixelData, 320, 480, w, h);
+  if (pixelData.byteLength === 320 * 480 * 4) return downsampleArea(pixelData, 320, 480, w, h);
+  if (pixelData.byteLength === 64 * 96 * 4) return downsampleArea(pixelData, 64, 96, w, h);
+  if (pixelData.byteLength === 160 * 240 * 4) return downsampleArea(pixelData, 160, 240, w, h);
+  return downsampleArea(pixelData, 320, 480, w, h);
 }
 
 // Spare layers allocated beyond the current catalog so TextureArrayManager's
@@ -451,6 +445,11 @@ export function invalidatePosterLayers() {
   posterLayersInvalid = true;
 }
 
+/** Aisles are read at grazing angles; mobile GPUs pay for each extra tap. */
+export function posterAnisotropy(renderer: THREE.WebGLRenderer): number {
+  return Math.min(usesStablePosterBanks() ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+}
+
 function missingCoverPixels(w: number, h: number): Uint8Array {
   const data = new Uint8Array(w * h * 4);
   for (let y = 0; y < h; y++) {
@@ -486,8 +485,11 @@ function allocPosterBank(
   h: number,
   layers: number,
   aniso: number,
+  mirrored = true,
 ): THREE.DataArrayTexture {
-  const tex = new THREE.DataArrayTexture(new Uint8Array(w * h * layers * 4), w, h, layers);
+  const tex = new THREE.DataArrayTexture(mirrored ? new Uint8Array(w * h * layers * 4) : null, w, h, layers);
+  // GPU-only: three allocates the storage and skips the (blank) upload.
+  if (!mirrored) tex.source.dataReady = false;
   tex.format = THREE.RGBAFormat;
   tex.type = THREE.UnsignedByteType;
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -527,6 +529,8 @@ class TextureArrayManager {
   public shelfHeight = 240;
   private residency: PosterResidencyWindow | null = null;
   private fallbackIds = new Set<string>();
+  /** Stands in for the CPU mirror on GPU-only banks. */
+  private softCopies = new PosterSoftCopies();
   private moviePriority = new Map<string, PosterPriorityClass>();
   private staleUploadDrops = 0;
 
@@ -568,8 +572,10 @@ class TextureArrayManager {
     const haveArrays = !!(this.lowResArray && this.highResArray && this.loadedFlagsTexture)
       || !!(bounded && this.highResArray && this.loadedFlagsTexture);
     if (!capsOverride && haveArrays && !posterLayersInvalid && bounded && this.residency
-        && this.maxMovies >= totalMovies && this.mappingsFrozen) {
-      const maxAniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 0;
+        && this.maxMovies >= totalMovies && this.mappingsFrozen
+        // Without a CPU mirror a new context has nothing to restore from.
+        && this.highResArray?.image.data) {
+      const maxAniso = renderer ? posterAnisotropy(renderer) : 0;
       if (this.highResArray) {
         this.highResArray.needsUpdate = true;
         if (maxAniso) this.highResArray.anisotropy = maxAniso;
@@ -581,7 +587,7 @@ class TextureArrayManager {
     if (haveArrays && !posterLayersInvalid && !bounded && totalMovies <= this.maxMovies &&
         this.maxMovies - this.nextIndex >= LAYER_CHURN_HEADROOM / 2) {
       // Re-upload the mirrored pixels into the new GL context on first use.
-      const maxAniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 0;
+      const maxAniso = renderer ? posterAnisotropy(renderer) : 0;
       for (const tex of [this.lowResArray!, this.highResArray!]) {
         tex.needsUpdate = true;
         if (maxAniso) tex.anisotropy = maxAniso;
@@ -607,6 +613,7 @@ class TextureArrayManager {
     this.residencyBound = bounded;
     this.mappingsFrozen = false;
     this.fallbackIds.clear();
+    this.softCopies.clear();
     this.moviePriority.clear();
     storeVisibleWork.invalidateGeneration();
     dropQueuedUploadsForGeneration(storeVisibleWork.currentGeneration());
@@ -634,15 +641,15 @@ class TextureArrayManager {
       this.lowResUploaded.clear();
       this.highResQueued.clear();
       posterLayersInvalid = false;
-      const aniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 0;
+      const aniso = renderer ? posterAnisotropy(renderer) : 0;
       const depth0 = layout.bankCount <= 1 ? layout.totalLayers : layout.layersPerBank;
-      this.highResArray = allocPosterBank(this.shelfWidth, this.shelfHeight, depth0, aniso);
+      this.highResArray = allocPosterBank(this.shelfWidth, this.shelfHeight, depth0, aniso, false);
       this.lowResArray = null;
       if (layout.bankCount >= 2) {
-        this.lowResArray = allocPosterBank(this.shelfWidth, this.shelfHeight, layout.layersPerBank, aniso);
+        this.lowResArray = allocPosterBank(this.shelfWidth, this.shelfHeight, layout.layersPerBank, aniso, false);
       }
       for (let b = 2; b < layout.bankCount; b++) {
-        this.extraBanks.push(allocPosterBank(this.shelfWidth, this.shelfHeight, layout.layersPerBank, aniso));
+        this.extraBanks.push(allocPosterBank(this.shelfWidth, this.shelfHeight, layout.layersPerBank, aniso, false));
       }
       const lutSize = THREE.MathUtils.ceilPowerOfTwo(this.maxMovies);
       this.loadedFlags = new Uint8Array(lutSize);
@@ -705,7 +712,7 @@ class TextureArrayManager {
     // while its high-res twin got 8, which made the far cases crawl. Shelf
     // posters are viewed down the aisles, where isotropic mip sampling
     // over-blurs; cap at the driver's max (some report less than 4).
-    const aniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 0;
+    const aniso = renderer ? posterAnisotropy(renderer) : 0;
     // High-res covers indices [0, bankSize); low-res covers either the same
     // range (progressive tier) or [bankSize, maxMovies) (second bank).
     this.highResArray = allocPosterBank(160, 240, Math.min(this.bankSize, this.maxMovies), aniso);
@@ -1085,6 +1092,7 @@ class TextureArrayManager {
     if (!tex) return false;
     const pixels = shelfPixelsFromDecoded(pixelData, this.shelfWidth, this.shelfHeight);
     updateTextureArrayLayer(renderer, tex, layer, pixels);
+    this.softCopies.set(lease.index, pixels, this.shelfWidth, this.shelfHeight);
     this.lowResUploaded.add(lease.index);
     return true;
   }
@@ -1238,6 +1246,7 @@ class TextureArrayManager {
     const idx = this.movieToIndex.get(movieId);
     if (idx === undefined || !this.loadedFlags || this.loadedFlags[idx] === 0) return null;
     if (this.residency && this.residency.peek(movieId) !== idx) return null;
+    if (this.residencyBound) return this.softCopies.get(idx);
     if (this.lowResArray) {
       const lowIdx = idx - this.lowResBase;
       if (lowIdx >= 0) {
@@ -1305,9 +1314,10 @@ class TextureArrayManager {
       if (data?.byteLength) return data.byteLength;
       return width * height * (depth ?? 1) * 4;
     };
-    const cpu = layerBytes(this.highResArray)
+    const baseLevel = layerBytes(this.highResArray)
       + (this.lowResArray && this.lowResArray !== this.highResArray ? layerBytes(this.lowResArray) : 0)
       + this.extraBanks.reduce((sum, tex) => sum + layerBytes(tex), 0);
+    const cpu = this.residencyBound ? this.softCopies.byteLength : baseLevel;
     const inv = this.residency?.validateInvariants() ?? null;
     const visBound = !!storeVisibleResidency.layout;
     const vis = visBound ? storeVisibleResidency.validate() : null;
@@ -1324,7 +1334,7 @@ class TextureArrayManager {
       ? !!(vis?.capacityInvariantOk && expected === mapped && mapped === renderable
         && (resident === 0 || resident === mapped) && (inv ? inv.ok : true))
       : (inv ? inv.ok : true);
-    const cpuActive = this.shelfWidth * this.shelfHeight * 4 * Math.max(0, expected);
+    const cpuActive = this.residencyBound ? cpu : this.shelfWidth * this.shelfHeight * 4 * Math.max(0, expected);
     return {
       catalogTitleCount: this.catalogTitleCount,
       physicalSlots: this.maxMovies,
@@ -1359,7 +1369,7 @@ class TextureArrayManager {
       capacityInvariantOk,
       evictionWindow: false as const,
       cpuBytes: cpu,
-      gpuBytes: Math.round(cpu * 4 / 3),
+      gpuBytes: Math.round(baseLevel * 4 / 3),
       dualArrays: !this.residencyBound,
     };
   }

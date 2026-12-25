@@ -3,6 +3,8 @@ import { setPosterIndexNotify, setPosterLoadedNotify, textureArrayManager } from
 import { noteStoreVisibleResolved } from './store-visual-ready';
 import { recordResourceSnapshot, setGpuLiveState } from './xr/gpu-diagnostics';
 import type { StoreScene } from './three-scene';
+import { installStaticBatching } from './store-static-batch';
+export { releaseStaticBatching } from './store-static-batch';
 import { posterIndexNotifyBankSafe } from './poster-bank-invariant.ts';
 export { posterIndexNotifyBankSafe } from './poster-bank-invariant.ts';
 
@@ -44,6 +46,7 @@ export function bindStorePosterNotifies(scene: StoreScene): void {
 }
 
 export function markStoreReady(scene: StoreScene, n8aoAllocated: boolean): void {
+  installStaticBatching(scene);
   setGpuLiveState({
     renderer: scene.renderer as never,
     composerAllocated: !!scene.composer,

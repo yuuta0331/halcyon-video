@@ -1,4 +1,4 @@
-// MENU / SETTINGS placement waits for a current XR viewer pose, then stays world-stable.
+// Panel placement waits for a current XR viewer pose, then stays world-stable.
 
 import { placeUiInFrontOfHmd, type XrUiPlacement } from './ui-placement.ts';
 import {
@@ -41,6 +41,7 @@ export function clearUiPlacement(): void {
 export function takeUiPlacementFromViewerPose(
   pose: XrViewerPoseState,
   currentFrameId: number,
+  distanceM?: number,
 ): XrUiPlacement | null {
   if (!pending) return null;
   if (!poseIsCurrent(pose, currentFrameId)) return null;
@@ -52,6 +53,7 @@ export function takeUiPlacementFromViewerPose(
     qy: pose.qy,
     qz: pose.qz,
     qw: pose.qw,
+    distanceM,
   });
   const dx = placed.x - pose.x;
   const dz = placed.z - pose.z;

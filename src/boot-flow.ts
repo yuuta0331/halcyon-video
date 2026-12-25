@@ -14,7 +14,7 @@ import {
   normalizeUrl,
   JellyfinLibrary,
 } from './jellyfin';
-import { markStoreInteractive, storePreloadStatusLines } from './store-visual-ready.ts';
+import { markStoreInteractive } from './store-visual-ready.ts';
 import {
   activeProvider as provider,
   resetActiveProvider,
@@ -31,6 +31,8 @@ import { buildDemoLibraries, buildDemoGames, buildUniqueCoverLibraries } from '.
 import { readResourceFlags } from './perf/resource-profile';
 import { getSetting } from './settings';
 import { bootMark } from './perf/boot-diagnostics';
+import { connectErrorText } from './ui/connect-help';
+import { t } from './i18n';
 import { isDemoMode } from './demo-mode';
 import { excludedLibraryIds } from './library-settings';
 import {
@@ -297,21 +299,6 @@ export function hideBootOverlay() {
   markStoreInteractive();
 }
 
-export function updateStorePreloadOverlay(): void {
-  if (typeof document === 'undefined') return;
-  let el = document.getElementById('store-preload-status');
-  const overlay = document.getElementById('boot-overlay');
-  if (!overlay) return;
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'store-preload-status';
-    el.style.cssText = 'margin-top:12px;font-family:var(--font-mono, ui-monospace, Menlo, Consolas, monospace);font-size:13px;line-height:1.45;color:#e8e0d0;letter-spacing:0.04em;';
-    overlay.querySelector('.boot-card')?.appendChild(el);
-  }
-  const status = storePreloadStatusLines();
-  el.textContent = `${status.title}\n${status.lines.join('\n')}`;
-}
-
 // Re-shown after a manual login (the boot overlay is only up by default on the
 // very first paint) so the scene has somewhere opaque to load behind while its
 // textures stream in.
@@ -442,7 +429,7 @@ function abortBootToLogin(reason?: string) {
   if (reason) {
     const errorMsg = document.getElementById('login-error-msg') as HTMLDivElement;
     const submitBtn = document.getElementById('btn-login-submit') as HTMLButtonElement;
-    if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = 'Connect & Sync'; }
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = t('login.connect'); }
     if (errorMsg) { errorMsg.style.color = 'red'; errorMsg.innerText = reason; }
   }
 }
@@ -754,7 +741,7 @@ export function setupLoginHandlers() {
       const submitBtn = document.getElementById('btn-login-submit') as HTMLButtonElement;
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.innerText = 'Connecting...';
+        submitBtn.innerText = t('login.connecting');
       }
 
       const rawUrl = (document.getElementById('login-url') as HTMLInputElement).value.trim();
@@ -778,8 +765,8 @@ export function setupLoginHandlers() {
       if (backendKind === 'plex') {
         const token = plexAccountToken();
         if (!token) {
-          if (errorMsg) errorMsg.innerText = 'Get a Plex sign-in code first.';
-          if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = 'Connect & Sync'; }
+          if (errorMsg) errorMsg.innerText = t('login.plexFirst');
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = t('login.connect'); }
           return;
         }
         creds = { accountToken: token };
@@ -826,18 +813,12 @@ export function setupLoginHandlers() {
       } catch (err: any) {
         deps?.log(`[System] Connection error: ${err.message}`, 'system');
         if (errorMsg) {
-          let userMsg = err.message || 'Failed to connect to Jellyfin server';
-          if (userMsg.includes('HTTP error 401')) {
-            userMsg = 'Invalid username or password.';
-          } else if (userMsg.includes('Failed to fetch') || userMsg.includes('NetworkError')) {
-            userMsg = `Unable to connect to "${urlInput}". Check the server address, CORS settings, and verify Jellyfin is online.`;
-          }
-          errorMsg.innerText = userMsg;
+          errorMsg.innerText = connectErrorText(err?.message ?? '', { address: urlInput, pageProtocol: location.protocol });
         }
       } finally {
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.innerText = 'Connect & Sync';
+          submitBtn.innerText = t('login.connect');
         }
       }
     });

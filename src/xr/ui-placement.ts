@@ -1,9 +1,14 @@
-// Place XR MENU/SETTINGS in front of the current HMD yaw, then leave it
+// Place the XR panel in front of the current HMD yaw, then leave it
 // world-stable. Not head-locked. Pitch is ignored so looking at the floor
 // does not spawn the panel under the user.
 
-export const XR_UI_DISTANCE_M = 0.9;
-export const XR_UI_EYE_DROP_M = 0.16;
+/** Far enough that both eyes rest on it, near enough to stay in an aisle. */
+export const XR_UI_DISTANCE_M = 1.3;
+/** Closest the panel comes when a shelf is right in front of the player. */
+export const XR_UI_MIN_DISTANCE_M = 0.75;
+/** Kept between the panel and whatever is behind it. */
+export const XR_UI_CLEARANCE_M = 0.12;
+export const XR_UI_EYE_DROP_M = 0.12;
 export const XR_UI_MIN_Y_M = 0.95;
 
 export interface XrUiPlacement {
@@ -19,6 +24,16 @@ export function horizontalYawFromQuaternion(qx: number, qy: number, qz: number, 
   const siny = 2 * (qw * qy + qx * qz);
   const cosy = 1 - 2 * (qy * qy + qx * qx);
   return Math.atan2(siny, cosy);
+}
+
+/**
+ * A panel drawn on top of a shelf that is nearer than the panel hurts to look
+ * at: the eyes converge behind something that covers nothing. So stop short of
+ * the nearest thing ahead; the shell shrinks the panel to match.
+ */
+export function uiDistanceFor(clearM: number | null): number {
+  if (clearM === null || !Number.isFinite(clearM)) return XR_UI_DISTANCE_M;
+  return Math.min(XR_UI_DISTANCE_M, Math.max(XR_UI_MIN_DISTANCE_M, clearM - XR_UI_CLEARANCE_M));
 }
 
 export function placeUiInFrontOfHmd(input: {

@@ -23,6 +23,8 @@ import { getLowResFrontMaterial, disposeLowResFrontMaterials } from './hero-lowr
 // shared text/measure helpers back; the cycle is function-level only.
 import { drawDvd2003Overlays, drawDvdBlueOverlays, DVD_BLUE_WRAP_LAYOUT } from './dvd-overlays';
 import { compileProductionPosterFront } from './poster-front-compile';
+import { posterBankBase } from './poster-bank-materials';
+import { shelfCaseGeometry } from './perf/lean-case-geometry';
 import {
   queueTextureUpload,
   textureArrayManager,
@@ -77,6 +79,9 @@ async function fetchPosterBytes(url: string): Promise<ArrayBuffer | null> {
   const rommConfig = getRommConfig();
   const isRommUrl = rommConfig && targetUrl.startsWith(rommConfig.url);
   const hasTauri = typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__ !== undefined;
+  // A browser worker can fetch these itself, and checks its IndexedDB cache
+  // first: downloading here re-fetched every poster on every visit.
+  if (!hasTauri && !isRommUrl) return null;
 
   try {
     if (isRommUrl) {
@@ -1221,7 +1226,7 @@ export function makePlasticMaterial(opts: PlasticOpts): THREE.MeshPhysicalMateri
     mat.roughness = opts.baseRoughness ?? 0.6;
     mat.envMapIntensity = 0.8; // 0.7 → 0.8, matching the retail-case bump
 
-    mat.clearcoat = 0.4;
+    mat.clearcoat = usesCheapResourceGraph() ? 0 : 0.4;
     mat.clearcoatRoughness = 0.75;
     mat.clearcoatNormalScale.set(0, 0);
   } else {
@@ -4540,7 +4545,7 @@ export function createGenericInstancedMesh(count: number): THREE.InstancedMesh {
   ];
 
   const boxGeo = getRentalGeometry();
-  const mesh = new THREE.InstancedMesh(boxGeo, mats, count);
+  const mesh = new THREE.InstancedMesh(shelfCaseGeometry(boxGeo, mats), mats, count);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -4592,8 +4597,8 @@ export function createMovieInstancedMeshes(movie: Movie, count: number, probeIdx
     sharedRentalBackPlaceholderMaterial!,
   ];
 
-  const front = new THREE.InstancedMesh(boxGeo, frontMats, count);
-  const back = new THREE.InstancedMesh(rentalGeo, backMats, count);
+  const front = new THREE.InstancedMesh(shelfCaseGeometry(boxGeo, frontMats), frontMats, count);
+  const back = new THREE.InstancedMesh(shelfCaseGeometry(rentalGeo, backMats), backMats, count);
   
   front.castShadow = true;
   front.receiveShadow = true;
@@ -4754,7 +4759,8 @@ export let globalBackMaterialAnimated: THREE.MeshPhysicalMaterial | null = null;
 // poster-textures.ts stays free of a cycle back into this module.
 setCaseMaterialUniformProvider(() => [globalFrontMaterialRegular, globalFrontMaterialAnimated]);
 
-export function isGlobalMaterial(m: THREE.Material): boolean {
+export function isGlobalMaterial(material: THREE.Material): boolean {
+  const m = posterBankBase(material);
   return m === globalFrontMaterialRegular ||
          m === globalFrontMaterialAnimated ||
          m === globalSpineMaterialRegular ||

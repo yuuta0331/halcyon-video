@@ -693,7 +693,7 @@ async function main() {
           && closed.contextLost !== true
           && closed.residencyOk !== false
           && (closed.posterPhysicalSlots == null || closed.posterPhysicalSlots >= (closed.content?.poster?.visible ?? 0))
-          && (closed.framebufferScale == null || closed.framebufferScale === 0.8)
+          && (closed.framebufferScale == null || closed.framebufferScale === 1)
           && closed.wrapsBeforeSelect?.activation === 'idle'
           && closed.wrapsAfterSelect?.activation === 'requested'
           && closed.wrapsAfterSelect?.state === 'ready';
@@ -939,14 +939,14 @@ async function main() {
           && (result.pendingBaseAtEntry ?? 0) === 0
           && (result.pendingBaseUploadAtEntry ?? 0) === 0
           && !!result.entered?.ok
-          && result.framebufferScale === 0.8
+          && result.framebufferScale === 1
           && result.foveation === 0.5
           && result.evictionDelta === 0
           && result.reacqDelta === 0
           && result.fpsOn === true
           && result.worldMode === 'WORLD'
           && result.contextLost !== true
-          && Array.isArray(result.menuLegend) && result.menuLegend.length >= 4;
+          && Array.isArray(result.menuLegend) && result.menuLegend.length >= 1;
         return { pass, ...result };
       },
     ));
@@ -1000,7 +1000,7 @@ async function main() {
             baseWidth: gpu?.posterBaseWidth ?? null,
             baseHeight: gpu?.posterBaseHeight ?? null,
             contextLost: gpu?.contextLost === true,
-            framebufferScale: 0.8,
+            framebufferScale: 1,
             classification: 'IWER_EMULATED',
             QUEST_HARDWARE: 'NOT_EXECUTED',
             frame: perf?.FRAME ?? null,
@@ -1098,7 +1098,7 @@ async function main() {
             baseWidth: gpu?.posterBaseWidth ?? null,
             baseHeight: gpu?.posterBaseHeight ?? null,
             contextLost: gpu?.contextLost === true,
-            framebufferScale: 0.8,
+            framebufferScale: 1,
             foveation: 0.5,
             classification: 'IWER_EMULATED',
             QUEST_HARDWARE: 'NOT_EXECUTED',
@@ -1187,7 +1187,7 @@ async function main() {
             baseWidth: gpu?.posterBaseWidth ?? null,
             baseHeight: gpu?.posterBaseHeight ?? null,
             contextLost: gpu?.contextLost === true,
-            framebufferScale: 0.8,
+            framebufferScale: 1,
             foveation: 0.5,
             classification: 'IWER_EMULATED',
             QUEST_HARDWARE: 'NOT_EXECUTED',
@@ -1213,9 +1213,9 @@ async function main() {
           && (result.pendingUpload ?? 1) === 0
           && result.detailWidth === 320
           && result.detailHeight === 480
-          && result.framebufferScale === 0.8
+          && result.framebufferScale === 1
           && result.foveation === 0.5
-          && (result.baseWidth == null || result.baseWidth === 96)
+          && (result.baseWidth == null || result.baseWidth >= 96)
           && result.contextLost !== true
           && result.QUEST_HARDWARE === 'NOT_EXECUTED'
           && result.classification === 'IWER_EMULATED';

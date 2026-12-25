@@ -419,10 +419,10 @@ async function main() {
       && (locomotion.idle?.evictionDelta ?? 0) === 0;
     const qualityAgrees = q?.n8ao === false
       && q?.postprocessing === 'none'
-      && q?.framebufferScale === 0.8
+      && q?.framebufferScale === 1
       && gpu?.n8aoAllocated === false
       && gpu?.composerAllocated === false
-      && gpu?.xrFramebufferScaleRequested === 0.8;
+      && gpu?.xrFramebufferScaleRequested === 1;
     const bootNoCatalogSweep = (locomotion.ws0?.posterEvictionCount ?? 99) === 0;
     evidence.scenarios.push({
       name: 'XR_SAFE_STORE',

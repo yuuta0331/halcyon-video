@@ -4,8 +4,9 @@
 
 import * as THREE from 'three';
 import type { MovieSlot } from './store-layout';
-import { textureArrayManager } from './poster-textures';
+import { isPosterArrayMaterial, textureArrayManager } from './poster-textures';
 import { bindPosterBankUniforms } from './poster-shader';
+import { posterBankMaterials } from './poster-bank-materials';
 import {
   groupSlotsByPosterBank,
 } from './perf/poster-bank-batches';
@@ -22,8 +23,9 @@ export interface PosterBankDrawScene {
 
 const scratchMatrix = new THREE.Matrix4();
 
-function bindBank(mesh: THREE.InstancedMesh, bank: number): void {
+export function bindBank(mesh: THREE.InstancedMesh, bank: number): void {
   mesh.userData.posterBank = bank;
+  mesh.material = posterBankMaterials(mesh.material, bank, isPosterArrayMaterial);
   mesh.onBeforeRender = () => {
     bindPosterBankUniforms(bank);
   };

@@ -158,7 +158,8 @@ test('XR_SAFE quality policy is a real lightweight graph', () => {
   assert.equal(policy.resourceProfile, 'XR_SAFE');
   assert.equal(policy.n8ao, false);
   assert.equal(policy.postprocessing, 'none');
-  assert.equal(policy.framebufferScale, 0.8);
+  // The default 'balanced' picture preset is the headset's recommended size.
+  assert.equal(policy.framebufferScale, 1);
   assert.equal(policy.foveation, 0.5);
   assert.equal(policy.shadows, false);
   assert.equal(policy.compositionLayers, false);
@@ -186,11 +187,11 @@ test('XR_SAFE diagnostic quality agrees with the resource policy', () => {
   const d = blankXrDiagnostics(readXrFlags('?xrSafe=1&xrEmu=1'));
   assert.equal(d.quality.n8ao, false);
   assert.equal(d.quality.postprocessing, 'none');
-  assert.equal(d.quality.framebufferScale, 0.8);
+  assert.equal(d.quality.framebufferScale, 1);
   const gpu = gpuDiagnosticsSnapshot();
   assert.equal(gpu.n8aoAllocated, false);
   assert.equal(gpu.composerAllocated, false);
-  assert.equal(gpu.xrFramebufferScaleRequested, 0.8);
+  assert.equal(gpu.xrFramebufferScaleRequested, 1);
   assert.equal(d.quality.n8ao, gpu.n8aoAllocated);
   assert.equal(d.quality.framebufferScale, gpu.xrFramebufferScaleRequested);
 });

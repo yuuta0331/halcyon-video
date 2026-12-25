@@ -1,4 +1,4 @@
-// Dedicated FOCUS 2D textures. No array, no CPU mip chain, catalog-independent.
+// Dedicated FOCUS 2D textures. No array, GPU-built mips, catalog-independent.
 
 import * as THREE from 'three';
 import {
@@ -63,9 +63,14 @@ export function initPosterFocusGpu(opts: {
     tex.format = THREE.RGBAFormat;
     tex.type = THREE.UnsignedByteType;
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.minFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.generateMipmaps = false;
+    // Sizes the immutable storage; the chain itself is built once, on the GPU,
+    // when the last chunk of a cover lands.
+    tex.generateMipmaps = true;
+    if (opts.renderer?.capabilities) {
+      tex.anisotropy = Math.min(4, opts.renderer.capabilities.getMaxAnisotropy());
+    }
     tex.flipY = false;
     tex.needsUpdate = true;
     creates++;
@@ -194,6 +199,7 @@ export function createPosterFocusUploadTask(
           gl.TEXTURE_2D, 0, 0, y, width, count,
           gl.RGBA, gl.UNSIGNED_BYTE, chunk,
         );
+        if (y + count >= height) gl.generateMipmap(gl.TEXTURE_2D);
       }, renderer);
       const durationMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
       if (!result.ok) {
@@ -236,7 +242,7 @@ export function posterFocusResourceSnapshot() {
     textureDisposals: disposals,
     activeIndex,
     activeSlot,
-    mipPolicy: 'none',
+    mipPolicy: 'gpu-on-complete',
     array: false,
     upload: {
       ...uploadState,

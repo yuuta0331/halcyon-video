@@ -20,6 +20,7 @@ import {
 } from './session-policy';
 import { trySetRuntimeFoveation } from './runtime-foveation';
 import { foveationForUiMode } from './quality-policy.ts';
+import { onXrQualityPresetChange } from './quality-setting.ts';
 import { isStoreVisualReady } from '../store-visual-ready.ts';
 import {
   competingLoops,
@@ -80,9 +81,16 @@ import { ensureXrEyesSeeWorld } from './stereo-view';
 import { XrFpsHud } from './fps-panel.ts';
 import { Jp4aTestHud } from './jp4a-test-hud.ts';
 import { placeHudFromViewerPose } from './hud-placement.ts';
+import { reloadXrComfort, xrComfort } from './comfort-settings.ts';
+import { xrHelpSeen } from './first-run-help.ts';
+import { pulseXrController, XR_CLICK } from './haptics.ts';
+import { controllerSource, XrUiPointer } from './ui-pointer.ts';
+import { xrTitleInfo, type XrTitleAction } from './title-info.ts';
+import { uiDistanceFor } from './ui-placement.ts';
 import {
   latestViewerPose,
   latestViewerWorldPose,
+  poseIsCurrent,
   setViewerWorldPose,
   updateViewerPoseFromXrFrame,
   viewerPoseToWorld,
@@ -100,7 +108,6 @@ import { pendingTextureUploads, pendingUploadsByCost } from '../perf/texture-upl
 import { posterDetailWakeSnapshot } from '../perf/poster-detail-wake.ts';
 import { fpsMeterReadout } from '../fps-meter.ts';
 import { setPresentationMode } from '../perf/presentation-mode.ts';
-import { rayHitsPanelUv } from './ui/hit';
 import {
   blankStartupTrace,
   canExitPhase,
@@ -112,6 +119,7 @@ import {
 } from './session-lifecycle';
 import { shouldInitOptionalCompositor } from './compositor-policy';
 import { withRestoredGlTextureState, pixelStorei } from './gl-state';
+import { XrFrameTargetGuard } from './frame-target-guard';
 import { setXrUploadMotion, setXrUploadPresenting } from '../perf/upload-policy';
 import { activeResourceProfile } from '../perf/resource-profile';
 import { createXrBootScene, disposeXrBootScene, XR_BOOT_STABLE_FRAMES } from './boot-scene';
@@ -171,6 +179,12 @@ export interface XrRuntimeHost {
   getBackWallZ: () => number;
   pickSlot: (origin: THREE.Vector3, direction: THREE.Vector3, maxDist: number) => MovieSlot | null;
   onSelectSlot: (slot: MovieSlot) => void;
+  /** What the title panel may offer for this case, or null for nothing. */
+  titleAction?: (slot: MovieSlot) => XrTitleAction | null;
+  /** Carry out that action on the flat page. Called after VR has fully ended. */
+  onTitleAction?: (slot: MovieSlot) => void;
+  /** Distance in store units to the nearest thing along a ray, or null. */
+  clearDistance?: (origin: THREE.Vector3, direction: THREE.Vector3, maxDist: number) => number | null;
   onConsole: (msg: string, type: 'system' | 'cec' | 'video') => void;
   getVideoElement?: () => HTMLVideoElement | null;
   requestRender: () => void;
@@ -238,10 +252,20 @@ export class XrRuntime {
   private foveationRequested = 0;
   private foveationEffective: number | null = null;
   private lastFoveationMode: XrUiMode | null = null;
+  // Foveation follows the picture preset at once; the framebuffer scale is
+  // fixed until the next session.
+  private offQualityPreset = onXrQualityPresetChange(() => { this.lastFoveationMode = null; });
   private targetFrameRateArmed = false;
   private uiSession: XrUiSession | null = null;
   private uiShell: XrUiShell | null = null;
+  private uiPointer: XrUiPointer | null = null;
   private uiPlacedFromWorld = false;
+  /** uiSession.revision last painted. */
+  private uiPaintedRevision = -1;
+  private inspectSlot: MovieSlot | null = null;
+  private introChecked = false;
+  /** Runs once, after the session is over and the desktop loop is back. */
+  private afterEnd: (() => void) | null = null;
   private fpsHud: XrFpsHud | null = null;
   private jp4aHud: Jp4aTestHud | null = null;
   private hwDiag: HardwarePosterDiagnostic | null = null;
@@ -387,22 +411,14 @@ export class XrRuntime {
   openXrMenu(): void {
     this.ensureUi();
     this.uiSession?.openMenu();
-    this.uiPlacedFromWorld = false;
-    requestUiPlacement();
+    this.recentreUi();
     this.syncUiShell();
   }
 
   openXrSettings(): void {
-    this.openXrMenu();
-    this.uiSession?.applyActions({
-      toggleMenu: false,
-      activate: true,
-      cancel: false,
-      nav: 0,
-      value: 0,
-      suppressLocomotion: true,
-      suppressWorldSelect: true,
-    });
+    this.ensureUi();
+    this.uiSession?.openSettings();
+    this.recentreUi();
     this.syncUiShell();
   }
 
@@ -491,8 +507,14 @@ export class XrRuntime {
     return this.hwDiag?.cycle() ?? null;
   }
 
-  selectWorldSlot(slot: Parameters<XrRuntimeHost['onSelectSlot']>[0]): void {
+  /** Pick a case up: select it in the store and open its title panel. */
+  selectWorldSlot(slot: MovieSlot): void {
     this.host.onSelectSlot(slot);
+    if (!this.presenting) return;
+    this.ensureUi();
+    this.inspectSlot = slot;
+    this.uiSession!.openTitle(xrTitleInfo(slot.movie, this.host.titleAction?.(slot) ?? null));
+    this.recentreUi();
   }
 
   get frameScheduler(): FrameSchedulerState {
@@ -623,6 +645,9 @@ export class XrRuntime {
       this.hwDiag.attach(this.host.scene, this.rig.xrOrigin);
     }
     this.ensureUi();
+    reloadXrComfort();
+    this.introChecked = false;
+    this.afterEnd = null;
     if (!this.flags.minimal) this.installControllers(xrMgr);
     // Three.js r184 dispatches controller `connected` from session
     // `inputsourceschange` inside setSession. Listeners must already be on
@@ -728,13 +753,14 @@ export class XrRuntime {
     const sticks = this.locomotionSticks();
     const ui = this.uiSession;
     const suppressMove = ui ? !locomotionAllowed(ui.mode) : false;
+    const comfort = xrComfort();
     const { step, snap } = stepLocomotion({
       stickX: suppressMove ? 0 : sticks.moveX,
       stickY: suppressMove ? 0 : sticks.moveY,
       snapX: suppressMove ? 0 : sticks.snapX,
       headingYaw: heading,
       dt,
-    }, this.snap);
+    }, this.snap, comfort.unitsPerSecond, comfort.snapRad);
     this.snap = snap;
     const next = applyRigLocomotion({
       x: this.rig.x,
@@ -854,6 +880,7 @@ export class XrRuntime {
     this.preRender();
     if (this.host.renderer.xr.isPresenting) {
       this.beforeDirectRender();
+      this.frameTarget.ensure(renderer);
       const boot = this.bootScene && this.bootProjectionFrames < XR_BOOT_STABLE_FRAMES;
       renderer.render(boot ? this.bootScene! : scene, camera);
       if (boot) this.bootProjectionFrames++;
@@ -888,6 +915,7 @@ export class XrRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.offQualityPreset();
     if (this.session) {
       this.session.removeEventListener('end', this.onSessionEnd);
       void this.session.end().catch(() => { /* already ending */ });
@@ -1016,7 +1044,6 @@ export class XrRuntime {
         targetHz: this.targetHz,
       }));
       this.panel.flush();
-      if (this.rig) this.panel.showMesh(this.rig.xrOrigin);
     } catch (err) {
       this.startup = recordStartupError(this.startup, err);
     }
@@ -1143,30 +1170,42 @@ export class XrRuntime {
     };
   }
 
+  /**
+   * One trigger pull is one action, taken from the ray that pulled it: press
+   * what it points at on the open panel, otherwise pick up a case.
+   */
   private handleSelect(controller: THREE.Object3D | null): void {
     if (!controller) return;
-    targetRayFromController(controller, this.rayScratch);
-    if (this.uiSession && uiOwnsInput(this.uiSession.mode)) {
-      const row = this.hitUiRow();
-      if (row != null) {
-        if (this.uiSession.mode === 'MENU') this.uiSession.menuIndex = row;
-        else this.uiSession.settingsIndex = row;
+    const ui = this.uiSession;
+    if (ui?.panelVisible && this.uiShell?.mesh.visible && this.uiPointer) {
+      const hit = this.uiPointer.aim(controller, this.uiShell);
+      if (hit.zone !== 'none') {
+        // The intro card is one big button; it must never be hard to dismiss.
+        if (ui.introVisible) ui.dismissIntro();
+        else if (!ui.press(hit)) return;
+        pulseXrController(controllerSource(controller), XR_CLICK);
         this.syncUiShell();
+        return;
       }
-      return;
     }
+    // Pointing past a title panel at another case swaps to that case. A menu
+    // keeps the store out of reach until it is closed.
+    if (ui && uiOwnsInput(ui.mode) && ui.mode !== 'INSPECT') return;
     const jp4aActive = this.flags.jp4aTest && jp4aTestSnapshot()?.active && !!this.host.onJp4aLockSlot;
     if (jp4aActive) {
       // JP-4A Trigger commits on the polled DOWN/HOLD/UP machine, not on
       // XR selectstart. Keep this listener only so Menu UI still receives it.
       return;
     }
+    targetRayFromController(controller, this.rayScratch);
     const slot = this.host.pickSlot(
       this.rayScratch.origin,
       this.rayScratch.direction,
       WALK_INTERACT_RANGE,
     );
-    if (slot) this.host.onSelectSlot(slot);
+    if (!slot) return;
+    pulseXrController(controllerSource(controller), XR_CLICK);
+    this.selectWorldSlot(slot);
   }
 
   private configureLayers(session: XRSession, xrMgr: XrManager): void {
@@ -1232,11 +1271,11 @@ export class XrRuntime {
         this.panel.hideMesh();
       } else {
         this.lastCompositor = 'mesh-fallback';
-        if (this.rig) this.panel.showMesh(this.rig.xrOrigin);
       }
-    } else if (this.rig) {
-      this.panel.showMesh(this.rig.xrOrigin);
     }
+    // Without a compositor layer there is no standing status panel: it hung in
+    // front of the shelves for the whole visit. The controls card (first visit,
+    // then Menu > Controls) replaces it.
 
     this.mediaBlocker = this.tryMediaLayer(session, xrMgr, caps, maxLayers);
     const policy = xrQualityPolicy();
@@ -1332,6 +1371,7 @@ export class XrRuntime {
   }
 
   private uiQuad: XrQuadLayerHandle | null = null;
+  readonly frameTarget = new XrFrameTargetGuard();
 
   private placeUiQuad(): void {
     const layer = this.uiQuad;
@@ -1416,39 +1456,92 @@ export class XrRuntime {
 
   private ensureUi(): void {
     if (!this.uiSession) {
-      this.uiSession = new XrUiSession(
-        {
-          exitVr: () => { void this.exit(); },
-          getSettingsScene: () => this.host.getSettingsScene?.() ?? null,
-        },
-        () => activeResourceProfile().name,
-      );
+      this.uiSession = new XrUiSession({
+        exitVr: () => { void this.exit(); },
+        getSettingsScene: () => this.host.getSettingsScene?.() ?? null,
+        titleAction: () => this.exitForTitleAction(),
+      });
     }
-    if (!this.uiShell) this.uiShell = new XrUiShell();
+    if (!this.uiShell) {
+      this.uiShell = new XrUiShell();
+      this.uiPaintedRevision = -1;
+    }
+    if (!this.uiPointer) this.uiPointer = new XrUiPointer();
     if (!this.fpsHud) this.fpsHud = new XrFpsHud();
     if (this.flags.jp4aTest && !this.jp4aHud) this.jp4aHud = new Jp4aTestHud();
   }
 
+  /** End VR, then hand the case to the flat page's own play / order flow. */
+  private exitForTitleAction(): void {
+    const slot = this.inspectSlot;
+    if (!slot || !this.host.onTitleAction) return;
+    this.afterEnd = () => this.host.onTitleAction?.(slot);
+    void this.exit();
+  }
+
+  /** Put the panel where the player is looking when it next syncs. */
+  private recentreUi(): void {
+    this.uiPlacedFromWorld = false;
+    requestUiPlacement();
+  }
+
   private tickUi(): void {
-    if (!this.uiSession) this.ensureUi();
-    const sticks = this.locomotionSticks();
+    this.ensureUi();
+    const ui = this.uiSession!;
+    const at = nowMs();
+    this.maybeShowIntro(at);
+    ui.tick(at, this.rig!.x, this.rig!.z);
+    // Either thumbstick drives a panel; walking and turning are off anyway.
+    const left = this.controllers.left;
+    const right = this.controllers.right;
+    const leftLeads = Math.max(Math.abs(left.stickX), Math.abs(left.stickY))
+      >= Math.max(Math.abs(right.stickX), Math.abs(right.stickY));
+    const stick = leftLeads ? left : right;
+    const wasOpen = uiOwnsInput(ui.mode);
+    if (ui.introVisible && this.uiButtons.squeeze && !this.prevUiButtons.squeeze) ui.dismissIntro();
     const actions = xrUiActions({
-      mode: this.uiSession!.mode,
+      mode: ui.mode,
       buttons: this.uiButtons,
       prevButtons: this.prevUiButtons,
-      stickX: sticks.moveX,
-      stickY: sticks.moveY,
+      stickX: stick.stickX,
+      stickY: stick.stickY,
       prevStickX: this.prevUiStick.x,
       prevStickY: this.prevUiStick.y,
+      triggerActivates: false, // handleSelect presses what the ray is on
     });
     this.prevUiButtons = this.uiButtons;
-    this.prevUiStick = { x: sticks.moveX, y: sticks.moveY };
-    this.uiSession!.applyActions(actions);
+    this.prevUiStick.x = stick.stickX;
+    this.prevUiStick.y = stick.stickY;
+    ui.applyActions(actions);
+    if (!wasOpen && uiOwnsInput(ui.mode)) this.recentreUi();
+    this.updateUiPointer();
     this.applyUiFoveation();
   }
 
+  /** First visit only, and never over a diagnostic run. */
+  private maybeShowIntro(at: number): void {
+    if (this.introChecked || this.firstStoreXrRenderAt == null) return;
+    this.introChecked = true;
+    if (this.flags.jp4aTest || this.flags.posterHwDiag || this.flags.minimal || xrHelpSeen()) return;
+    this.uiSession!.showIntro(at, this.rig!.x, this.rig!.z);
+    this.recentreUi();
+  }
+
+  private updateUiPointer(): void {
+    const pointer = this.uiPointer;
+    const shell = this.uiShell;
+    if (!pointer || !shell) return;
+    if (!this.uiSession?.panelVisible || !shell.mesh.visible) {
+      pointer.release(this.controllerObjects);
+      return;
+    }
+    const row = pointer.update(this.controllerObjects, shell);
+    if (row >= 0 && this.uiSession.hoverRow(row)) pointer.tick();
+  }
+
   private applyUiFoveation(): void {
-    const mode = this.uiSession?.mode ?? 'WORLD';
+    // Every open panel is text, so all of them get the menu's full-field sharpness.
+    const mode: XrUiMode = this.uiSession?.panelVisible ? 'MENU' : 'WORLD';
     if (mode === this.lastFoveationMode) return;
     this.lastFoveationMode = mode;
     const value = foveationForUiMode(mode);
@@ -1469,26 +1562,19 @@ export class XrRuntime {
     const ui = this.uiSession;
     const shell = this.uiShell;
     if (!ui || !shell || !this.rig) return;
-    if (uiOwnsInput(ui.mode)) {
-      if (!this.uiPlacedFromWorld) {
-        requestUiPlacement();
-        const pose = latestViewerPose();
-        const placed = takeUiPlacementFromViewerPose(pose, this.xrFrameCount);
-        if (placed) {
-          shell.applyPlacement(placed);
-          this.uiPlacedFromWorld = true;
-        }
+    if (ui.panelVisible) {
+      if (!this.uiPlacedFromWorld) this.placeUi(shell);
+      if (this.uiPaintedRevision !== ui.revision) {
+        this.uiPaintedRevision = ui.revision;
+        shell.setPaint(ui.paint());
       }
-      shell.setPaint(ui.paint());
-      shell.show(this.rig.xrOrigin);
-      this.panel?.hideMesh();
+      if (this.uiPlacedFromWorld) shell.show(this.rig.xrOrigin);
+      shell.flush();
     } else {
       this.uiPlacedFromWorld = false;
       clearUiPlacement();
       shell.hide();
-      if (this.rig) this.panel?.showMesh(this.rig.xrOrigin);
     }
-    shell.flush();
     const hudPose = placeHudFromViewerPose(latestViewerPose());
     this.fpsHud?.sync(this.rig.xrOrigin, hudPose, nowMs(), this.targetHz);
     this.jp4aHud?.sync(this.rig.xrOrigin, latestViewerPose());
@@ -1500,29 +1586,28 @@ export class XrRuntime {
     this.applyUiFoveation();
   }
 
-  private hitUiRow(): number | null {
-    const mesh = this.uiShell?.mesh;
-    if (!mesh || !mesh.visible) return null;
-    mesh.updateMatrixWorld(true);
-    const pos = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-    mesh.matrixWorld.decompose(pos, quat, scale);
-    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
-    const uv = rayHitsPanelUv({
-      origin: this.rayScratch.origin,
-      direction: this.rayScratch.direction,
-      panelOrigin: pos,
-      panelNormal: normal,
-      right,
-      up,
-      width: 0.84 * scale.x,
-      height: 0.63 * scale.y,
-    });
-    if (!uv) return null;
-    return this.uiShell!.rowFromUv(uv.v);
+  private placeUi(shell: XrUiShell): void {
+    requestUiPlacement();
+    const pose = latestViewerPose();
+    if (!poseIsCurrent(pose, this.xrFrameCount)) return; // retried next frame
+    const placed = takeUiPlacementFromViewerPose(pose, this.xrFrameCount, uiDistanceFor(this.clearAheadM()));
+    if (!placed) return;
+    shell.applyPlacement(placed);
+    this.uiPlacedFromWorld = true;
+  }
+
+  /** Metres to the nearest thing the player faces. One raycast per opening. */
+  private clearAheadM(): number | null {
+    const eye = latestViewerWorldPose();
+    if (!eye || !this.host.clearDistance) return null;
+    this.rayScratch.origin.set(eye.x, eye.y, eye.z);
+    this.rayScratch.direction.set(-Math.sin(eye.yaw), 0, -Math.cos(eye.yaw));
+    const units = this.host.clearDistance(
+      this.rayScratch.origin,
+      this.rayScratch.direction,
+      2 * STORE_UNITS_PER_METER,
+    );
+    return units === null ? null : units / STORE_UNITS_PER_METER;
   }
 
   private async cleanupAfterEnd(): Promise<void> {
@@ -1538,7 +1623,11 @@ export class XrRuntime {
     this.teardownControllers();
     this.panel?.dispose();
     this.panel = null;
-    this.uiShell?.hide();
+    this.uiPointer?.dispose();
+    this.uiPointer = null;
+    this.uiShell?.dispose();
+    this.uiShell = null;
+    this.inspectSlot = null;
     this.fpsHud?.dispose();
     this.fpsHud = null;
     this.jp4aHud?.dispose();
@@ -1552,7 +1641,7 @@ export class XrRuntime {
     this.jp4aPrevThumb = false;
     this.jp4aPrevSqueeze = false;
     clearUiPlacement();
-    this.uiSession?.closeToWorld();
+    this.uiSession?.endSession();
     if (this.desktopPose) {
       const cam = this.host.camera;
       if (this.desktopPose.parent) this.desktopPose.parent.add(cam);
@@ -1594,6 +1683,9 @@ export class XrRuntime {
     this.ending = false;
     appendXrJournal('session-end', { sessionEnded: true, phase: 'idle' });
     this.publishDiagnostics();
+    const next = this.afterEnd;
+    this.afterEnd = null;
+    if (next && !this.disposed) next();
   }
 
   private tickJp4aButtons(): void {

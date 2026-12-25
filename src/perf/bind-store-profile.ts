@@ -7,6 +7,7 @@ import {
   type ResourceProfile,
 } from './resource-profile';
 import { setTestPosterArrayLayerCeiling } from './test-array-layer-ceiling';
+import { attachContextRecovery } from './context-recovery';
 import { applyPosterCacheBudgets } from '../video-case';
 import {
   attachContextLossDiagnostics,
@@ -40,5 +41,6 @@ export function bindStoreResourceProfile(
   installGpuDiagnostics();
   recordResourceSnapshot('renderer-created');
   attachContextLossDiagnostics(renderer.domElement, presenting);
+  attachContextRecovery(renderer.domElement);
   return profile;
 }

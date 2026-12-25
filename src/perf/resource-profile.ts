@@ -269,6 +269,19 @@ export function selectResourceProfile(input: {
   return desktopFullProfile();
 }
 
+/**
+ * MSAA has to be requested when the context is created, before a profile
+ * exists. The Quest graph renders straight to the canvas and to the headset's
+ * projection layer (three derives its sample count from the same flag), and a
+ * tiled GPU resolves 4x almost for free.
+ */
+export function wantsCanvasMsaa(
+  ua: string = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  search: string = typeof location !== 'undefined' ? location.search : '',
+): boolean {
+  return isQuestBrowserUa(ua) && !readResourceFlags(search).desktopQuality;
+}
+
 export function setActiveResourceProfile(
   profile: ResourceProfile,
   caps: GpuCapabilities | null = null,

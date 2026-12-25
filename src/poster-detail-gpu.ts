@@ -3,7 +3,7 @@
 // Never blanks. LUT capacity is planned from catalog count, not a 2048 cliff.
 
 import * as THREE from 'three';
-import { updateTextureArrayLayer, setDetailUniformBinder } from './poster-textures';
+import { posterAnisotropy, updateTextureArrayLayer, setDetailUniformBinder } from './poster-textures';
 import {
   POSTER_DETAIL_HEIGHT,
   POSTER_DETAIL_SLOT_LIMIT,
@@ -77,14 +77,19 @@ export function initPosterDetailGpu(opts: {
   bindLutTexture();
   const w = POSTER_DETAIL_WIDTH;
   const h = POSTER_DETAIL_HEIGHT;
-  const data = new Uint8Array(w * h * 4 * slots);
-  detailArray = new THREE.DataArrayTexture(data, w, h, slots);
+  // GPU-only: layers are uploaded one by one and never read back.
+  detailArray = new THREE.DataArrayTexture(null, w, h, slots);
+  detailArray.source.dataReady = false;
   detailArray.format = THREE.RGBAFormat;
   detailArray.type = THREE.UnsignedByteType;
   detailArray.colorSpace = THREE.SRGBColorSpace;
-  detailArray.minFilter = THREE.LinearFilter;
+  // Mips are required even for the near tier: at aisle distance a 320x480
+  // cover is minified, and without them it shimmers with every head movement.
+  // updateTextureArrayLayer uploads the whole chain per layer.
+  detailArray.minFilter = THREE.LinearMipmapLinearFilter;
   detailArray.magFilter = THREE.LinearFilter;
-  detailArray.generateMipmaps = false;
+  detailArray.generateMipmaps = true;
+  if (opts.renderer) detailArray.anisotropy = posterAnisotropy(opts.renderer);
   detailArray.needsUpdate = true;
   creates++;
   posterDetailResidency.reset();

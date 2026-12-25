@@ -105,7 +105,14 @@ function capacityOk(): boolean {
 }
 
 function worldClassesReady(): boolean {
-  return xrContentSnapshot().worldReady;
+  const snap = xrContentSnapshot();
+  if (snap.worldReady) return true;
+  // The empty store (first run, unreachable server, log-out) has no covers at
+  // all, so the poster class stays 'missing' for ever. Waiting for it kept the
+  // boot screen up and NEW STORE SETUP never opened.
+  if (expectedIds.size > 0) return false;
+  return worldRequiredContentClasses()
+    .every((cls) => cls === 'poster' || (cls !== 'decorativeFx' && snap[cls].state === 'ready'));
 }
 
 function computeVisualReady(): boolean {

@@ -76,6 +76,11 @@ export function xrUiActions(input: {
   stickY: number;
   prevStickY: number;
   prevStickX: number;
+  /**
+   * False when the caller presses rows from the ray itself (selectstart), so
+   * one trigger pull is not also counted as "activate the highlighted row".
+   */
+  triggerActivates?: boolean;
 }): XrUiActions {
   const rising = (now: boolean, prev: boolean) => now && !prev;
   const stickEdge = (now: number, prev: number) => {
@@ -84,7 +89,8 @@ export function xrUiActions(input: {
     return now > 0 ? 1 as const : -1 as const;
   };
   const ui = uiOwnsInput(input.mode);
-  const triggerRise = rising(input.buttons.trigger, input.prevButtons.trigger);
+  const triggerRise = input.triggerActivates !== false
+    && rising(input.buttons.trigger, input.prevButtons.trigger);
   const primaryRise = rising(input.buttons.primary, input.prevButtons.primary);
   return {
     toggleMenu: !ui && primaryRise,

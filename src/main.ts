@@ -1,3 +1,4 @@
+import { escapeHtml } from './escape-html';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { measureDisplayHz } from './display-hz';
@@ -67,7 +68,6 @@ import {
   initBootFlow,
   showBootOverlay,
   hideBootOverlay,
-  updateStorePreloadOverlay,
   showLoginOrCards,
   switchMember,
   startDemoAndLoad,
@@ -79,7 +79,7 @@ import {
 import { setupTerminalInput } from './store-setup-flow';
 import { registerLibraryToggles } from './library-settings';
 import { getActiveTheme, applyThemeCssVars, THEMES, resolveThemeId } from './themes';
-import { runDeviceGate } from './device-gate';
+import { detectGateReason, runDeviceGate } from './device-gate';
 import {
   activeMediaCutoff,
   filterLibrariesByCutoff,
@@ -130,6 +130,11 @@ import {
 } from './counter-terminal-flow';
 import { buildControlsHelpPanel, HELP_ROW_PREFIX } from './controls-help';
 import { syncXrEntryLabels, toggleXrSession, wireXrEntry } from './xr/boot';
+import { activateVrEntry, initVrEntry, refreshVrEntry } from './ui/vr-entry';
+import { initBootProgress, updateBootProgress } from './ui/boot-progress';
+import { initBackdropBack, initLocaleOffer, initStoreControls } from './ui/store-controls';
+import { initPointerMode } from './ui/pointer-mode';
+import { initTerminalEntry, isTerminalEntryTarget, refreshTerminalEntry } from './ui/terminal-entry';
 import { bindJp4aConsoleStoreScene, notifyJp4aConsoleEntry } from './xr/jp4a-console-entry';
 import type { CandyRow } from './fixtures/period-fixtures';
 import { getCandyDeliveryAdapter } from './candy-delivery';
@@ -214,6 +219,7 @@ bindJp4aConsoleStoreScene(() => storeScene);
 function setStoreScene(next: StoreScene | null): void {
   storeScene = next;
   notifyJp4aConsoleEntry();
+  refreshVrEntry();
 }
 let videoPlayer: VideoPlayer | null = null;
 // WebGL context died during playback; reload when the player closes (issue #70).
@@ -786,6 +792,7 @@ let browseHudName: string | null = null;
 
 function updateBrowseHUDVisibility() {
   refreshHoldCheckoutHint(); // piggyback on the same 200ms poll (cheap when unchanged)
+  refreshTerminalEntry();
   const locator = document.getElementById('browse-locator');
   const hint = document.getElementById('browse-hint');
   if (!storeScene || !locator || !hint) return;
@@ -967,7 +974,7 @@ function generateSettingsDrawer() {
     titleEl.textContent =
       settingsPage === 'Service' ? t('settings.serviceTitle')
         : settingsPage === 'Controls' ? t('settings.controlsHelp')
-          : settingsSubpage ? settingsSubpage.toUpperCase()
+          : settingsSubpage ? subpageLabel(settingsSubpage).toUpperCase()
             : settingsPage ? groupLabel(settingsPage).toUpperCase()
               : t('settings.title');
   }
@@ -982,10 +989,10 @@ function generateSettingsDrawer() {
     if (hint) row.dataset.hint = hint;
     row.innerHTML = `
       <span class="settings-row-main">
-        <span class="settings-row-label">${label}</span>
+        <span class="settings-row-label">${escapeHtml(label)}</span>
       </span>
       <span class="settings-row-leader" aria-hidden="true"></span>
-      <span class="settings-row-value"${valueId ? ` id="${valueId}"` : ''}>${value}</span>
+      <span class="settings-row-value"${valueId ? ` id="${valueId}"` : ''}>${escapeHtml(value)}</span>
     `;
     // W3 option thumbnails: rows for visual settings show a pre-grabbed
     // snapshot of the CURRENT value beside the value label (lazy-loaded;
@@ -1016,7 +1023,7 @@ function generateSettingsDrawer() {
     const main = document.createElement('span');
     main.className = 'settings-row-main';
     main.innerHTML = `
-      <span class="settings-row-label">${def.label}</span>
+      <span class="settings-row-label">${escapeHtml(def.label)}</span>
     `;
     const input = document.createElement('input');
     input.type = def.kind === 'secret' ? 'password' : 'text';
@@ -1027,7 +1034,7 @@ function generateSettingsDrawer() {
     // jellyfin_password is never persisted, so its input always starts blank.
     let committed = getSetting<string>(def.key) || '';
     input.value = committed;
-    input.placeholder = def.kind === 'secret' ? '••••••••' : '(not set)';
+    input.placeholder = def.kind === 'secret' ? '••••••••' : t('value.notSet');
     input.addEventListener('change', () => {
       committed = input.value.trim();
       input.value = committed;
@@ -1183,7 +1190,7 @@ function generateSettingsDrawer() {
     // Property assignment (not addEventListener): the drawer regenerates on
     // every page change and the fixed close button must not stack listeners.
     const closeIndex = settingsRowKeys.length - 1;
-    closeBtn.dataset.hint = 'Save your choices and return to the store.';
+    closeBtn.dataset.hint = t('settings.closeHint');
     closeBtn.onclick = () => closeSettingsDrawer();
     closeBtn.onpointerenter = () => setSettingsSelection(closeIndex);
   }
@@ -1864,7 +1871,7 @@ function chooseVersionPickerSelection() {
  * Arrow-driven list choice on the version-picker overlay: resolves the picked
  * row index, or null on cancel (Back). Fully remote-drivable — Up/Down/OK/Back.
  */
-function openListPicker(title: string, rows: { code: string; name: string }[], label = 'CHOOSE A VERSION'): Promise<number | null> {
+function openListPicker(title: string, rows: { code: string; name: string }[], label = t('version.choose')): Promise<number | null> {
   // A picker somehow already up (double-tapped play): settle the old promise
   // as cancelled before the state is reused.
   closeVersionPicker(null);
@@ -2015,8 +2022,8 @@ function renderCandyCheckout() {
       item.className = 'candy-item' + (idx === candyCheckoutIndex ? ' focused' : '') + (checked ? ' checked' : '');
       item.innerHTML = `
         <span class="candy-item-check"></span>
-        <span class="candy-item-name">${row.name}</span>
-        <span class="candy-item-size">${row.size}</span>
+        <span class="candy-item-name">${escapeHtml(row.name)}</span>
+        <span class="candy-item-size">${escapeHtml(row.size)}</span>
       `;
       item.addEventListener('click', () => {
         candyCheckoutIndex = idx;
@@ -2114,6 +2121,8 @@ async function openSearch() {
   searchResultIndex = 0;
   storeScene?.enterSearchMode(); // camera glides in behind the counter to the monitor
   updateSearchTerminal();
+  // Next task, not now: the '/' that opened this would be typed into the field.
+  window.setTimeout(refreshTerminalEntry);
   logToConsole('[Search] Search terminal opened.', 'system');
 }
 
@@ -2192,11 +2201,17 @@ function updateSearchResults() {
 // registered on the capture phase so it runs (and stops propagation) before
 // InputManager's own bubble-phase listener ever sees the event -- the same
 // job the old focused <input> did implicitly (InputManager already ignores
-// keydowns while an <input>/<textarea>/<select> is focused; there's no DOM
-// input anymore, so this listener is what stands in for that).
+// keydowns while an <input>/<textarea>/<select> is focused). Typing in the
+// real text field over the CRT (src/ui/terminal-entry.ts) is let through; only
+// its navigation keys are handled here.
 function handleSearchKeydown(e: KeyboardEvent) {
   if (!ui.isSearchOpen) return;
   if (getSetting<string>('bb_render_mode') === 'flat') return;
+  if (isTerminalEntryTarget(e)
+    && (e.isComposing || !['Escape', 'Enter', 'ArrowUp', 'ArrowDown'].includes(e.key))) return;
+  // The on-screen controls keep their own Enter/Space and Tab.
+  if ((e.target as HTMLElement | null)?.closest?.('#store-controls, #vr-entry')
+    && ['Enter', ' ', 'Tab'].includes(e.key)) return;
   e.preventDefault();
   e.stopPropagation();
 
@@ -2464,7 +2479,10 @@ async function initializeStoreScene(preservePosterCache = false) {
     const scene = new StoreScene(canvasContainer, storeLibraries, logToConsole, jfUrl, jfToken, storeComingSoon, storeDiscovery, storeGameMovies, staffPicks);
     bootMark('storeSceneConstructEnd');
     armQualityBackstop();
-    scene.onXrSessionChange = (presenting) => syncXrEntryLabels(presenting);
+    scene.onXrSessionChange = (presenting) => {
+      syncXrEntryLabels(presenting);
+      refreshVrEntry();
+    };
     void wireXrEntry({
       isTauri,
       scene,
@@ -2476,7 +2494,7 @@ async function initializeStoreScene(preservePosterCache = false) {
 
     let lastLoggedPct = -1;
     scene.onTextureLoadProgress = (loaded, total) => {
-      updateStorePreloadOverlay();
+      updateBootProgress();
       if (total === 0) return;
       const pct = Math.floor((loaded / total) * 100);
       if (pct !== lastLoggedPct && (pct % 10 === 0 || loaded === total)) {
@@ -2792,7 +2810,7 @@ async function executePowerMenuAction(btnId: string) {
     case 'btn-enter-vr':
       closePowerMenu();
       counterTerminalClose();
-      await toggleXrSession(storeScene);
+      await activateVrEntry(); // same path and same visible outcome as the HUD button
       return;
 
     case 'btn-flat-mode':
@@ -3568,6 +3586,32 @@ async function main() {
     return;
   }
   applyDocumentChrome();
+  // Before login and the scene: the Enter VR button belongs on the boot screen
+  // too, and these fields' key listener must precede the setup terminal's.
+  initVrEntry({
+    scene: () => storeScene,
+    isFlatMode: () => getSetting<string>('bb_render_mode') === 'flat',
+    toggle: () => toggleXrSession(storeScene),
+    openStore3d: () => switchRenderMode('3d'),
+  });
+  initBootProgress({
+    hasSavedSession: !isDemoMode && !!localStorage.getItem('jellyfin_token'),
+    onPaint: refreshVrEntry,
+  });
+  initLocaleOffer();
+  initTerminalEntry({
+    isSearchOpen: () => ui.isSearchOpen && getSetting<string>('bb_render_mode') !== 'flat',
+    isSetupOpen: () => ui.isSetupOpen,
+    getSearch: () => searchQuery,
+    setSearch: (query) => {
+      searchQuery = query;
+      retailAudio.playKeyClick();
+      updateSearchResults();
+    },
+    confirmSearch: () => { void confirmSearchSelection(); },
+    setupInput: setupTerminalInput,
+    pageProtocol: location.protocol,
+  });
   // Also installs window.__fpsMeter and raises the FPS overlay if bb_fps_meter
   // (or ?fps=1) says so — see the tail of registerCoreSettings.
   registerCoreSettings();
@@ -4057,6 +4101,17 @@ async function main() {
   };
 
   new InputManager(inputCallbacks);
+  // For everyone without a remote (headset browser, tablet, mouse).
+  initPointerMode();
+  initStoreControls({
+    menu: () => inputCallbacks.onPower(),
+    search: () => inputCallbacks.onSearch(),
+    help: () => {
+      if (ui.isPowerMenuOpen) closePowerMenu();
+      if (shortcutsAllowed()) openSettingsDrawer('Controls');
+    },
+  });
+  initBackdropBack(() => inputCallbacks.onBack());
 
   // Remote Play: stream the store to /remote.html viewers when the option is
   // on (Connection settings, or ?remote=1). The getter tracks storeScene
@@ -4199,9 +4254,6 @@ async function main() {
     const idx = powerButtons.indexOf('btn-enter-vr');
     if (idx >= 0) setPowerMenuSelection(idx);
   });
-  document.getElementById('xr-enter-btn')?.addEventListener('click', () => {
-    void toggleXrSession(storeScene);
-  });
 
   // Setup hover listeners for exit confirmation buttons
   exitButtons.forEach((id, idx) => {
@@ -4238,7 +4290,12 @@ async function main() {
   // before the boot call below, so the chosen mode is already settled and the
   // store builds it first time — no 3D scene raised only to be torn down.
   // Resolves immediately on hardware that's fine, which is every kiosk.
-  await runDeviceGate();
+  // A headset browser looks like a small tablet to the gate, which would steer
+  // it to 2.5D, the one mode without VR. If VR works here, 3D is what it wants.
+  const gate = detectGateReason();
+  if (gate !== 'touch-primary' || (await ensureXrSupportProbe({ isTauri })).state !== 'SUPPORTED') {
+    await runDeviceGate();
+  }
 
   // Check saved credentials and try connection in background (demo mode
   // skips the credential gate entirely and never shows the login overlay).

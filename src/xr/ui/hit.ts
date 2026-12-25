@@ -1,55 +1,52 @@
-export const XR_UI_PIXEL_WIDTH = 1024;
-export const XR_UI_PIXEL_HEIGHT = 768;
-export const XR_UI_HEADER_FRAC = 0.16;
-export const XR_UI_FOOTER_FRAC = 0.08;
+// Panel hit testing. Pixel geometry lives in panel-layout.ts only.
 
-export function uvToRowIndex(
-  v: number,
-  rowCount: number,
-  headerFrac = XR_UI_HEADER_FRAC,
-  footerFrac = XR_UI_FOOTER_FRAC,
-): number | null {
-  if (v < 0 || v > 1 || rowCount <= 0) return null;
-  const body0 = headerFrac;
-  const body1 = 1 - footerFrac;
-  if (v < body0 || v > body1) return null;
-  const t = (v - body0) / (body1 - body0);
-  const idx = Math.floor(t * rowCount);
-  if (idx < 0 || idx >= rowCount) return null;
-  return idx;
+import {
+  emptyXrUiHit,
+  hitXrUiPanel,
+  XR_UI_PIXEL_HEIGHT,
+  XR_UI_PIXEL_WIDTH,
+  xrUiPanelLayout,
+} from './panel-layout.ts';
+
+export { XR_UI_PIXEL_HEIGHT, XR_UI_PIXEL_WIDTH };
+
+/** Row under panel height `v` (0 top, 1 bottom) of an unscrolled list. */
+export function uvToRowIndex(v: number, rowCount: number): number | null {
+  const hit = hitXrUiPanel(
+    xrUiPanelLayout({ kind: 'settings', rowCount }),
+    XR_UI_PIXEL_WIDTH / 4,
+    v * XR_UI_PIXEL_HEIGHT,
+    emptyXrUiHit(),
+  );
+  return hit.zone === 'row' ? hit.row : null;
 }
 
-export function rayHitsPanelUv(input: {
-  origin: { x: number; y: number; z: number };
-  direction: { x: number; y: number; z: number };
-  panelOrigin: { x: number; y: number; z: number };
-  panelNormal: { x: number; y: number; z: number };
-  right: { x: number; y: number; z: number };
-  up: { x: number; y: number; z: number };
-  width: number;
-  height: number;
-}): { u: number; v: number } | null {
-  const denom =
-    input.direction.x * input.panelNormal.x
-    + input.direction.y * input.panelNormal.y
-    + input.direction.z * input.panelNormal.z;
-  if (Math.abs(denom) < 1e-5) return null;
-  const to =
-    (input.panelOrigin.x - input.origin.x) * input.panelNormal.x
-    + (input.panelOrigin.y - input.origin.y) * input.panelNormal.y
-    + (input.panelOrigin.z - input.origin.z) * input.panelNormal.z;
-  const t = to / denom;
-  if (t < 0 || t > 4) return null;
-  const hx = input.origin.x + input.direction.x * t;
-  const hy = input.origin.y + input.direction.y * t;
-  const hz = input.origin.z + input.direction.z * t;
-  const dx = hx - input.panelOrigin.x;
-  const dy = hy - input.panelOrigin.y;
-  const dz = hz - input.panelOrigin.z;
-  const x = dx * input.right.x + dy * input.right.y + dz * input.right.z;
-  const y = dx * input.up.x + dy * input.up.y + dz * input.up.z;
-  const u = x / input.width + 0.5;
-  const v = 0.5 - y / input.height;
-  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
-  return { u, v };
+export interface XrPanelRayHit {
+  u: number;
+  v: number;
+  /** Ray parameter: multiples of the direction vector passed in. */
+  t: number;
+}
+
+/**
+ * Intersect a ray with a width × height panel lying in its own local XY plane,
+ * facing +Z. The ray is already in panel space, so placement, rig yaw and
+ * scale need no special case here. Writes `out`; false when it misses.
+ */
+export function rayHitsPanel(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  width: number,
+  height: number,
+  out: XrPanelRayHit,
+): boolean {
+  if (oz <= 0 || dz >= -1e-6) return false; // behind the panel or pointing away
+  const t = -oz / dz;
+  const u = (ox + dx * t) / width + 0.5;
+  const v = 0.5 - (oy + dy * t) / height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return false;
+  out.u = u;
+  out.v = v;
+  out.t = t;
+  return true;
 }

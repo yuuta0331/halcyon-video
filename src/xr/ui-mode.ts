@@ -1,11 +1,12 @@
-export type XrUiMode = 'WORLD' | 'MENU' | 'SETTINGS' | 'INSPECT';
+/** INSPECT is the title panel; HELP is the controls card opened from the menu. */
+export type XrUiMode = 'WORLD' | 'MENU' | 'SETTINGS' | 'INSPECT' | 'HELP';
 
 export function initialXrUiMode(): XrUiMode {
   return 'WORLD';
 }
 
 export function uiOwnsInput(mode: XrUiMode): boolean {
-  return mode === 'MENU' || mode === 'SETTINGS';
+  return mode !== 'WORLD';
 }
 
 export function locomotionAllowed(mode: XrUiMode): boolean {
@@ -30,4 +31,13 @@ export function openSettingsFromMenu(mode: XrUiMode): XrUiMode {
 
 export function backFromSettings(mode: XrUiMode): XrUiMode {
   return mode === 'SETTINGS' ? 'MENU' : mode;
+}
+
+export function openHelpFromMenu(mode: XrUiMode): XrUiMode {
+  return mode === 'MENU' ? 'HELP' : mode;
+}
+
+/** Where Back leads from each panel. */
+export function backFromPanel(mode: XrUiMode): XrUiMode {
+  return mode === 'SETTINGS' || mode === 'HELP' ? 'MENU' : 'WORLD';
 }

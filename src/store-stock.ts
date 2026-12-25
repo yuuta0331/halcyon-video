@@ -36,6 +36,8 @@ import {
 } from './store-visual-ready';
 import { storeVisibleWork } from './perf/store-visible-work';
 import { applyPosterBankDrawBatches } from './store-poster-bank-draws';
+import { mergeShelfDraws } from './store-shelf-merge';
+import { usesCheapResourceGraph } from './perf/resource-profile';
 import { publishProductionMultibankProbe } from './perf/production-multibank-probe';
 import { publishStoreWorldContent } from './store-xr';
 import { validateCaseFit, type CaseFitPair } from './layout-validator';
@@ -957,6 +959,7 @@ export function buildAllMovieBoxes(scene: StoreScene) {
   const allSlots = Array.from(scene.slotsByPosition.values());
   bindBoundedPosterWindow(scene, allSlots);
   applyPosterBankDrawBatches(scene);
+  if (usesCheapResourceGraph(scene.resourceProfile)) mergeShelfDraws(scene);
   publishProductionMultibankProbe(scene);
   publishStoreWorldContent(scene);
 
@@ -1349,15 +1352,19 @@ export function rebuildMovieBoxes(scene: StoreScene) {
       // Update slot's unit side mesh and instanceIdx. Re-derived from the
       // movie (not the old slot) so a game keeps landing in its own box-shape
       // batch after a rebuild re-keys the aisle.
-      const unitKey = aisleMeshKey(libIdx, unitIdxInLibrary, side, movie);
-      const newFrontMesh = scene.unitSideFrontMeshMap.get(unitKey)!;
-      const newBackMesh = scene.unitSideBackMeshMap.get(unitKey)!;
-      const newInstIdx = currentInstanceIdx.get(unitKey) || 0;
-      currentInstanceIdx.set(unitKey, newInstIdx + 1);
+      // Store-wide batches (store-shelf-merge.ts) are not tied to a shelf: the
+      // slot keeps its instance and only its position changes.
+      if (!slot.frontMesh.userData.storeWideBatch) {
+        const unitKey = aisleMeshKey(libIdx, unitIdxInLibrary, side, movie);
+        const newFrontMesh = scene.unitSideFrontMeshMap.get(unitKey)!;
+        const newBackMesh = scene.unitSideBackMeshMap.get(unitKey)!;
+        const newInstIdx = currentInstanceIdx.get(unitKey) || 0;
+        currentInstanceIdx.set(unitKey, newInstIdx + 1);
 
-      slot.frontMesh = newFrontMesh;
-      slot.backMesh = newBackMesh;
-      slot.instanceIdx = newInstIdx;
+        slot.frontMesh = newFrontMesh;
+        slot.backMesh = newBackMesh;
+        slot.instanceIdx = newInstIdx;
+      }
 
       // Update geometry attributes
       const texIdx = assignSlotPosterIndex(scene, slot);

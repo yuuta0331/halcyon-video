@@ -3,14 +3,14 @@
 
 export type XrSettingExposure = 'control' | 'status' | 'hidden';
 
-/** Keys the first JP-4A slice actually cycles/toggles. */
+/** Canonical registry settings the panel changes. VR-only ones live in xr/*-setting(s).ts. */
 export const XR_CONTROL_KEYS = [
   'bb_locale',
   'bb_outside',
   'bb_fps_meter',
 ] as const;
 
-/** Desktop quality / compositor knobs. XR_SAFE ignores them; show as status. */
+/** Desktop quality / compositor knobs. XR_SAFE ignores them; never a VR control. */
 export const XR_STATUS_KEYS = [
   'bb_quality',
   'bb_ao',
